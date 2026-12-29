@@ -54,3 +54,29 @@ async def test_only_one_team_member_can_claim_booking(repo):
     winner = row["assigned_user_id"]
     assert not await repo.update_status(booking_id, 999, "done")
     assert await repo.update_status(booking_id, winner, "done")
+    assert await repo.free_slots(["claim-slot"]) == {"claim-slot"}
+
+async def test_user_can_view_multiple_bookings(repo):
+    base = {"user_id": 401, "service": "check_device", "device_type": "tablet", "area": "Bole",
+            "slot_label": "test time", "phone": "+251900000002", "price": 500}
+    first = await repo.create_booking({**base, "slot_id": "history-slot-1"})
+    second = await repo.create_booking({**base, "slot_id": "history-slot-2"})
+    rows = await repo.user_bookings(401)
+    assert {row["id"] for row in rows} == {first, second}
+
+async def test_slot_capacity_is_three_and_each_worker_gets_one_booking(repo):
+    base = {"service": "check_device", "device_type": "phone", "area": "Bole",
+            "slot_id": "capacity-slot", "slot_label": "test time", "phone": "+251900000003", "price": 500}
+    booking_ids = []
+    for user_id in (501, 502, 503):
+        booking_ids.append(await repo.create_booking({**base, "user_id": user_id}, capacity=3))
+    assert all(booking_ids)
+    assert await repo.create_booking({**base, "user_id": 504}, capacity=3) is None
+    assert await repo.free_slots(["capacity-slot"], capacity=3) == set()
+
+    assert await repo.claim(booking_ids[0], 601, "Worker 1")
+    assert not await repo.claim(booking_ids[1], 601, "Worker 1")
+    assert await repo.claim(booking_ids[1], 602, "Worker 2")
+    assert await repo.claim(booking_ids[2], 603, "Worker 3")
+    assert await repo.update_status(booking_ids[0], 601, "done")
+    assert await repo.free_slots(["capacity-slot"], capacity=3) == {"capacity-slot"}

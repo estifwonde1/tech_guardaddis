@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   assigned_user_id BIGINT, assigned_name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS bookings_slot_active_uq ON bookings(slot_id) WHERE status <> 'cancelled';
+DROP INDEX IF EXISTS bookings_slot_active_uq;
+DROP INDEX IF EXISTS bookings_slot_reserved_uq;
+CREATE UNIQUE INDEX IF NOT EXISTS bookings_worker_slot_uq ON bookings(slot_id,assigned_user_id) WHERE status='assigned' AND assigned_user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS bookings_user_status_idx ON bookings(user_id,status,created_at DESC);
 CREATE TABLE IF NOT EXISTS support_messages (
   team_message_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(telegram_id),

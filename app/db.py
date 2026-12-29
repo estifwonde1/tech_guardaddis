@@ -23,24 +23,30 @@ class Repository:
         async with self.pool.acquire() as c: row = await c.fetchrow("SELECT language FROM users WHERE telegram_id=$1", user_id)
         return row["language"] if row else "en"
 
-    async def free_slots(self, slot_ids: list[str]) -> set[str]:
+    async def free_slots(self, slot_ids: list[str], capacity: int = 1) -> set[str]:
         if not slot_ids: return set()
-        async with self.pool.acquire() as c: rows = await c.fetch("SELECT slot_id FROM bookings WHERE slot_id=ANY($1::text[]) AND status <> 'cancelled'", slot_ids)
+        async with self.pool.acquire() as c:
+            rows = await c.fetch("""SELECT slot_id FROM bookings
+                WHERE slot_id=ANY($1::text[]) AND status IN ('pending','assigned')
+                GROUP BY slot_id HAVING COUNT(*) >= $2""", slot_ids, capacity)
         return set(slot_ids) - {r["slot_id"] for r in rows}
 
-    async def create_booking(self, data: dict[str, Any]) -> int | None:
+    async def create_booking(self, data: dict[str, Any], capacity: int = 1) -> int | None:
         async with self.pool.acquire() as c:
             async with c.transaction():
                 await c.execute("INSERT INTO users(telegram_id) VALUES($1) ON CONFLICT DO NOTHING", data["user_id"])
+                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
+                count = await c.fetchval("""SELECT COUNT(*) FROM bookings
+                    WHERE slot_id=$1 AND status IN ('pending','assigned')""", data["slot_id"])
+                if count >= capacity: return None
                 row = await c.fetchrow("""INSERT INTO bookings(user_id,service,device_type,area,slot_id,slot_label,phone,price)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-                ON CONFLICT (slot_id) WHERE status <> 'cancelled' DO NOTHING RETURNING id""",
-                data["user_id"], data["service"], data["device_type"], data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"])
-                return row["id"] if row else None
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id""",
+                    data["user_id"], data["service"], data["device_type"], data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"])
+                return row["id"]
 
-    async def latest_booking(self, user_id: int):
+    async def user_bookings(self, user_id: int):
         async with self.pool.acquire() as c:
-            return await c.fetchrow("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1", user_id)
+            return await c.fetch("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", user_id)
 
     async def get_booking(self, booking_id: int):
         async with self.pool.acquire() as c: return await c.fetchrow("SELECT * FROM bookings WHERE id=$1", booking_id)
@@ -52,9 +58,16 @@ class Repository:
 
     async def claim(self, booking_id: int, user_id: int, name: str) -> bool:
         async with self.pool.acquire() as c:
-            row = await c.fetchrow("""UPDATE bookings SET status='assigned',assigned_user_id=$2,assigned_name=$3,updated_at=now()
-            WHERE id=$1 AND status='pending' RETURNING id""", booking_id, user_id, name)
-            return row is not None
+            async with c.transaction():
+                slot_id = await c.fetchval("SELECT slot_id FROM bookings WHERE id=$1", booking_id)
+                if slot_id is None: return False
+                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", slot_id)
+                already_assigned = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
+                    WHERE slot_id=$1 AND assigned_user_id=$2 AND status='assigned')""", slot_id, user_id)
+                if already_assigned: return False
+                row = await c.fetchrow("""UPDATE bookings SET status='assigned',assigned_user_id=$2,assigned_name=$3,updated_at=now()
+                    WHERE id=$1 AND status='pending' RETURNING id""", booking_id, user_id, name)
+                return row is not None
 
     async def update_status(self, booking_id: int, actor_id: int, status: str) -> bool:
         async with self.pool.acquire() as c:
