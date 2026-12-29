@@ -1,0 +1,274 @@
+from aiogram import F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (CallbackQuery, Contact, InlineKeyboardButton, InlineKeyboardMarkup,
+                           KeyboardButton, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove)
+from aiogram.exceptions import TelegramBadRequest
+from .config import Settings
+from .db import Repository
+from .i18n import tr
+
+router = Router()
+
+class BookingFlow(StatesGroup):
+    device = State(); area = State(); other_area = State(); slot = State(); phone = State(); summary = State()
+class QuestionFlow(StatesGroup): question = State()
+class RatingFlow(StatesGroup): stars = State(); comment = State()
+
+SERVICES = ("check_device", "shop_with_me")
+DEVICES = ("phone", "laptop", "tablet")
+
+async def lang_for(user_id: int, repo: Repository) -> str: return await repo.language(user_id)
+def menu_kb(lang: str) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[
+        [KeyboardButton(text=tr(lang,"check_device")), KeyboardButton(text=tr(lang,"shop_with_me"))],
+        [KeyboardButton(text=tr(lang,"ask_us")), KeyboardButton(text=tr(lang,"my_booking"))],
+    ], resize_keyboard=True)
+def language_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="አማርኛ",callback_data="lang:am"),InlineKeyboardButton(text="English",callback_data="lang:en")]])
+def nav_kb(lang: str, back: str = "back") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,back),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]])
+def options_kb(lang: str, values: list[tuple[str,str]], back: str = "back") -> InlineKeyboardMarkup:
+    rows=[[InlineKeyboardButton(text=tr(lang,label),callback_data=f"pick:{key}")] for key,label in values]
+    rows.append([InlineKeyboardButton(text=tr(lang,back),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+async def say_step(message: Message, lang: str, text: str, keyboard: InlineKeyboardMarkup):
+    await message.answer(text, reply_markup=keyboard)
+
+@router.message(CommandStart())
+async def start(message: Message, state: FSMContext, repo: Repository):
+    await state.clear()
+    await repo.save_user(message.from_user.id, name=message.from_user.full_name)
+    await message.answer(tr(await lang_for(message.from_user.id,repo),"choose_language"), reply_markup=language_kb())
+
+
+@router.message(Command("chatid"))
+async def chat_id_command(message: Message, repo: Repository):
+    lang=await lang_for(message.from_user.id,repo)
+    await message.answer(tr(lang,"chat_id",chat_id=message.chat.id))
+
+@router.message(Command("language"))
+async def language_command(message: Message, repo: Repository):
+    await message.answer(tr(await lang_for(message.from_user.id,repo),"choose_language"),reply_markup=language_kb())
+
+@router.callback_query(F.data.startswith("lang:"))
+async def set_language(call: CallbackQuery, repo: Repository):
+    lang=call.data.split(":",1)[1]
+    await repo.save_user(call.from_user.id,lang,name=call.from_user.full_name)
+    await call.answer()
+    await call.message.answer(tr(lang,"language_saved"))
+    await call.message.answer(tr(lang,"menu_title"),reply_markup=menu_kb(lang))
+
+@router.message(Command("help"))
+async def help_cmd(message: Message,repo: Repository):
+    lang=await lang_for(message.from_user.id,repo); await message.answer(tr(lang,"help"),reply_markup=menu_kb(lang))
+
+async def begin_device(message: Message, state: FSMContext, repo: Repository, service: str):
+    lang=await lang_for(message.from_user.id,repo)
+    await state.clear(); await state.update_data(service=service)
+    await state.set_state(BookingFlow.device)
+    hint=tr(lang,"service_check_hint" if service=="check_device" else "service_shop_hint")
+    await say_step(message,lang,hint+"\n"+tr(lang,"choose_device"),options_kb(lang,[(d,d) for d in DEVICES]))
+
+@router.message(F.text.in_(["Check a device","መሣሪያ ማስመርመር"]))
+async def start_check(message: Message,state: FSMContext,repo: Repository): await begin_device(message,state,repo,"check_device")
+@router.message(F.text.in_(["Shop with me","አብረውኝ ይግዙ"]))
+async def start_shop(message: Message,state: FSMContext,repo: Repository): await begin_device(message,state,repo,"shop_with_me")
+
+@router.callback_query(F.data.startswith("pick:"),BookingFlow.device)
+async def pick_device(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    device=call.data[5:]
+    if device not in DEVICES: return await call.answer()
+    await state.update_data(device_type=device); await state.set_state(BookingFlow.area)
+    lang=await lang_for(call.from_user.id,repo)
+    rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
+    rows.append([InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")])
+    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+    await call.message.edit_text(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)); await call.answer()
+
+@router.callback_query(F.data.startswith("area:"),BookingFlow.area)
+async def pick_area(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    value=call.data[5:]; lang=await lang_for(call.from_user.id,repo)
+    if value=="other":
+        await state.set_state(BookingFlow.other_area)
+        await call.message.edit_text(tr(lang,"type_area"),reply_markup=nav_kb(lang)); await call.answer(); return
+    try: area=settings.areas[int(value)]
+    except (ValueError,IndexError): return await call.answer()
+    await state.update_data(area=area); await show_slots(call.message,state,repo,settings,lang,edit=True); await call.answer()
+
+async def show_slots(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,edit: bool=False):
+    free=await repo.free_slots([s.id for s in settings.slots])
+    choices=[s for s in settings.slots if s.id in free]
+    if not choices:
+        await state.clear()
+        if edit: await message.edit_text(tr(lang,"no_slots"))
+        else: await message.answer(tr(lang,"no_slots"),reply_markup=menu_kb(lang))
+        return
+    await state.set_state(BookingFlow.slot)
+    rows=[[InlineKeyboardButton(text=s.label,callback_data=f"slot:{s.id}")] for s in choices]
+    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+    method=message.edit_text if edit else message.answer
+    await method(tr(lang,"choose_slot"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+@router.message(BookingFlow.other_area)
+async def typed_area(message: Message,state: FSMContext,repo: Repository,settings: Settings):
+    area=(message.text or "").strip()
+    if not area or len(area)>120:
+        return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid"))
+    await state.update_data(area=area); lang=await lang_for(message.from_user.id,repo)
+    free=await repo.free_slots([s.id for s in settings.slots]); choices=[s for s in settings.slots if s.id in free]
+    if not choices:
+        await state.clear(); return await message.answer(tr(lang,"no_slots"),reply_markup=menu_kb(lang))
+    await state.set_state(BookingFlow.slot)
+    rows=[[InlineKeyboardButton(text=s.label,callback_data=f"slot:{s.id}")] for s in choices]
+    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+    await message.answer(tr(lang,"choose_slot"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+@router.callback_query(F.data.startswith("slot:"),BookingFlow.slot)
+async def pick_slot(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    slot_id=call.data[5:]; slot=next((s for s in settings.slots if s.id==slot_id),None)
+    if not slot or slot_id not in await repo.free_slots([slot_id]):
+        await call.answer(tr(await lang_for(call.from_user.id,repo),"slot_taken"),show_alert=True); return
+    await state.update_data(slot_id=slot.id,slot_label=slot.label); await state.set_state(BookingFlow.phone)
+    lang=await lang_for(call.from_user.id,repo)
+    kb=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=tr(lang,"share_phone"),request_contact=True)],[KeyboardButton(text=tr(lang,"back")),KeyboardButton(text=tr(lang,"cancel"))]],resize_keyboard=True,one_time_keyboard=True)
+    await call.message.answer(tr(lang,"ask_phone"),reply_markup=kb); await call.answer()
+
+async def phone_step(message: Message,state: FSMContext,repo: Repository,settings: Settings,phone: str):
+    lang=await lang_for(message.from_user.id,repo)
+    if len(phone)<7 or len(phone)>32: return await message.answer(tr(lang,"invalid"))
+    data=await state.get_data(); await state.update_data(phone=phone); await state.set_state(BookingFlow.summary)
+    service=tr(lang,data["service"]); device=tr(lang,data["device_type"]); price=settings.prices[data["service"]]
+    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=phone,price=price)
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"confirm"),callback_data="booking:confirm")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]])
+    await message.answer(text,reply_markup=kb)
+
+@router.message(BookingFlow.phone,F.contact)
+async def contact_phone(message: Message,state: FSMContext,repo: Repository,settings: Settings):
+    if message.contact.user_id and message.contact.user_id != message.from_user.id: return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid"))
+    await phone_step(message,state,repo,settings,message.contact.phone_number)
+@router.message(BookingFlow.phone,F.text)
+async def typed_phone(message: Message,state: FSMContext,repo: Repository,settings: Settings):
+    if message.text in ("Back","ተመለስ"): return await back_from_text(message,state,repo,settings)
+    if message.text in ("Cancel","ሰርዝ"): return await cancel_flow(message,state,repo)
+    await phone_step(message,state,repo,settings,message.text.strip())
+
+@router.callback_query(F.data=="booking:confirm",BookingFlow.summary)
+async def confirm_booking(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings,team_id: int):
+    data=await state.get_data(); data.update(user_id=call.from_user.id,price=settings.prices[data["service"]])
+    booking_id=await repo.create_booking(data)
+    lang=await lang_for(call.from_user.id,repo); await state.clear()
+    if booking_id is None:
+        await call.message.answer(tr(lang,"slot_taken"),reply_markup=menu_kb(lang)); await call.answer(); return
+    await call.message.answer(tr(lang,"booking_created"),reply_markup=ReplyKeyboardRemove())
+    if team_id is None:
+        await call.message.answer(tr(lang,"team_not_configured"))
+        await call.answer()
+        return
+    team_lang="en"
+    text=tr(team_lang,"team_new_booking",id=booking_id,name=call.from_user.full_name,user_id=call.from_user.id,service=tr(team_lang,data["service"]),device=tr(team_lang,data["device_type"]),area=data["area"],slot=data["slot_label"],phone=data["phone"],price=data["price"])
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(team_lang,"take_it"),callback_data=f"claim:{booking_id}")]])
+    await call.bot.send_message(team_id,text,reply_markup=kb); await call.answer()
+
+@router.callback_query(F.data=="flow:cancel")
+async def cancel_cb(call: CallbackQuery,state: FSMContext,repo: Repository):
+    await state.clear(); lang=await lang_for(call.from_user.id,repo)
+    await call.message.answer(tr(lang,"cancelled"),reply_markup=menu_kb(lang)); await call.answer()
+async def cancel_flow(message: Message,state: FSMContext,repo: Repository):
+    await state.clear(); lang=await lang_for(message.from_user.id,repo); await message.answer(tr(lang,"cancelled"),reply_markup=menu_kb(lang))
+
+@router.callback_query(F.data=="flow:back")
+async def back_cb(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    current=await state.get_state(); data=await state.get_data(); lang=await lang_for(call.from_user.id,repo)
+    if current==BookingFlow.device.state:
+        await state.clear(); await call.message.answer(tr(lang,"menu_title"),reply_markup=menu_kb(lang))
+    elif current in (BookingFlow.area.state,BookingFlow.other_area.state):
+        await state.set_state(BookingFlow.device); await call.message.answer(tr(lang,"choose_device"),reply_markup=options_kb(lang,[(d,d) for d in DEVICES]))
+    elif current==BookingFlow.slot.state:
+        await state.set_state(BookingFlow.area)
+        rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
+        rows += [[InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]]
+        await call.message.answer(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    elif current==BookingFlow.phone.state:
+        await state.set_state(BookingFlow.slot); await show_slots(call.message,state,repo,settings,lang)
+    elif current==BookingFlow.summary.state:
+        await state.set_state(BookingFlow.phone)
+        kb=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=tr(lang,"share_phone"),request_contact=True)],[KeyboardButton(text=tr(lang,"back")),KeyboardButton(text=tr(lang,"cancel"))]],resize_keyboard=True,one_time_keyboard=True)
+        await call.message.answer(tr(lang,"ask_phone"),reply_markup=kb)
+    else:
+        await state.clear()
+        await call.message.answer(tr(lang,"menu_title"),reply_markup=menu_kb(lang))
+    await call.answer()
+
+async def back_from_text(message: Message,state: FSMContext,repo: Repository,settings: Settings):
+    await state.set_state(BookingFlow.slot); await show_slots(message,state,repo,settings,await lang_for(message.from_user.id,repo))
+
+@router.callback_query(F.data.startswith("claim:"))
+async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int):
+    if team_id is None or call.message.chat.id != team_id: return await call.answer()
+    booking_id=int(call.data.split(":")[1]); name=call.from_user.full_name
+    if not await repo.claim(booking_id,call.from_user.id,name):
+        await call.answer(tr("en","already_claimed"),show_alert=True); return
+    row=await repo.get_booking(booking_id); lang=await lang_for(row["user_id"],repo)
+    await call.bot.send_message(row["user_id"],tr(lang,"assigned_client",name=name))
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("en","mark_done"),callback_data=f"status:{booking_id}:done"),InlineKeyboardButton(text=tr("en","mark_cancelled"),callback_data=f"status:{booking_id}:cancelled"),InlineKeyboardButton(text=tr("en","mark_no_show"),callback_data=f"status:{booking_id}:no_show")]])
+    await call.message.edit_reply_markup(reply_markup=kb); await call.answer(tr("en","claimed",id=booking_id,name=name))
+
+@router.callback_query(F.data.startswith("status:"))
+async def set_status(call: CallbackQuery,repo: Repository,team_id: int):
+    if team_id is None or call.message.chat.id!=team_id:return await call.answer()
+    _,bid_s,status=call.data.split(":"); bid=int(bid_s)
+    if not await repo.update_status(bid,call.from_user.id,status): return await call.answer(tr("en","only_assigned"),show_alert=True)
+    row=await repo.get_booking(bid); lang=await lang_for(row["user_id"],repo)
+    await call.bot.send_message(row["user_id"],tr(lang,"status_updated",id=bid,status=tr(lang,"status_"+status)))
+    if status=="done":
+        kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=f"⭐ {n}",callback_data=f"rating:{bid}:{n}") for n in range(1,6)]])
+        await call.bot.send_message(row["user_id"],tr(lang,"rating_prompt"),reply_markup=kb)
+    await call.message.edit_reply_markup(reply_markup=None); await call.answer()
+
+@router.callback_query(F.data.regexp(r"^rating:\d+:\d+$"))
+async def rating_pick(call: CallbackQuery,state: FSMContext,repo: Repository):
+    parts=call.data.split(":"); lang=await lang_for(call.from_user.id,repo)
+    bid,rating=int(parts[1]),int(parts[2]); await state.update_data(booking_id=bid,rating=rating); await state.set_state(RatingFlow.comment)
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"skip"),callback_data="rating:skipcomment")]])
+    await call.message.answer(tr(lang,"rating_comment_prompt"),reply_markup=kb); await call.answer()
+@router.callback_query(F.data=="rating:skipcomment",RatingFlow.comment)
+async def rating_skip(call: CallbackQuery,state: FSMContext,repo: Repository):
+    data=await state.get_data(); await repo.add_rating(data["booking_id"],call.from_user.id,data["rating"],None); await state.clear()
+    await call.message.answer(tr(await lang_for(call.from_user.id,repo),"rating_thanks")); await call.answer()
+@router.message(RatingFlow.comment,F.text)
+async def rating_comment(message: Message,state: FSMContext,repo: Repository):
+    data=await state.get_data(); await repo.add_rating(data["booking_id"],message.from_user.id,data["rating"],message.text[:2000]); await state.clear()
+    await message.answer(tr(await lang_for(message.from_user.id,repo),"rating_thanks"))
+
+@router.message(F.text.in_(["Ask us","ይጠይቁን"]))
+async def ask_start(message: Message,state: FSMContext,repo: Repository):
+    lang=await lang_for(message.from_user.id,repo); await state.set_state(QuestionFlow.question)
+    await message.answer(tr(lang,"question_prompt"),reply_markup=nav_kb(lang))
+@router.message(QuestionFlow.question,F.text)
+async def forward_question(message: Message,state: FSMContext,repo: Repository,team_id: int):
+    lang=await lang_for(message.from_user.id,repo)
+    if message.text in ("Cancel","ሰርዝ"): return await cancel_flow(message,state,repo)
+    copied=await message.bot.send_message(team_id,tr("en","team_question",name=message.from_user.full_name,username=message.from_user.username or "-",user_id=message.from_user.id)+"\n\n"+message.text)
+    await repo.add_support_message(copied.message_id,message.from_user.id,message.message_id); await state.clear()
+    await message.answer(tr(lang,"question_sent"),reply_markup=menu_kb(lang))
+
+@router.message(F.chat.type.in_({"group","supergroup"}),F.reply_to_message)
+async def team_reply(message: Message,repo: Repository,team_id: int):
+    if team_id is None or message.chat.id!=team_id or not message.text:return
+    user_id=await repo.support_user(message.reply_to_message.message_id)
+    if user_id:
+        lang=await lang_for(user_id,repo); await message.bot.send_message(user_id,tr(lang,"team_reply",reply=message.text))
+
+@router.message(F.text.in_(["My booking","ቦታ ማስያዣዬ"]))
+async def my_booking(message: Message,repo: Repository):
+    lang=await lang_for(message.from_user.id,repo); row=await repo.latest_booking(message.from_user.id)
+    if not row:return await message.answer(tr(lang,"booking_none"))
+    text=tr(lang,"booking_status",id=row["id"],status=tr(lang,"status_"+row["status"]),service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),area=row["area"],slot=row["slot_label"],price=row["price"])
+    kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"cancel_booking"),callback_data=f"mycancel:{row['id']}")]]) if row["status"] in ("pending","assigned") else None
+    await message.answer(text,reply_markup=kb)
+@router.callback_query(F.data.startswith("mycancel:"))
+async def my_cancel(call: CallbackQuery,repo: Repository):
+    bid=int(call.data.split(":")[1]); ok=await repo.cancel_booking(bid,call.from_user.id); lang=await lang_for(call.from_user.id,repo)
+    await call.message.answer(tr(lang,"booking_cancelled" if ok else "booking_none")); await call.answer()
