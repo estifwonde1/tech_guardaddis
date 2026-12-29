@@ -55,6 +55,10 @@ async def test_only_one_team_member_can_claim_booking(repo):
     assert not await repo.update_status(booking_id, 999, "done")
     assert await repo.update_status(booking_id, winner, "done")
     assert await repo.free_slots(["claim-slot"]) == {"claim-slot"}
+    assert await repo.rating_allowed(booking_id, 201)
+    assert not await repo.rating_allowed(booking_id, 202)
+    assert not await repo.add_rating(booking_id, 202, 5, "not the client")
+    assert await repo.add_rating(booking_id, 201, 5, "good")
 
 async def test_user_can_view_multiple_bookings(repo):
     base = {"user_id": 401, "service": "check_device", "device_type": "tablet", "area": "Bole",

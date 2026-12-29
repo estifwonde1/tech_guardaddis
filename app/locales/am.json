@@ -55,8 +55,8 @@
   "status_no_show": "አልመጣም",
   "team_new_booking": "አዲስ ቦታ ማስያዣ #{id}\nደንበኛ፦ {name} (ID {user_id})\nአገልግሎት፦ {service}\nመሣሪያ፦ {device}\nአካባቢ፦ {area}\nሰዓት፦ {slot}\nስልክ፦ {phone}\nዋጋ፦ {price} ብር",
   "only_assigned": "ሁኔታውን መቀየር የሚችለው የተመደበው ሰው ብቻ ነው።",
-  "service_check_hint": "ያገኙትን መሣሪያ ለመመርመር እንመጣለን።",
-  "service_shop_hint": "ከእርስዎ ጋር ሄደን ከመግዛትዎ በፊት እንመረምራለን።",
+  "service_check_hint": "መሣሪያ አግኝተዋል? ከመግዛትዎ በፊት እዚያ ተገናኝተን እንመርምራለን።",
+  "service_shop_hint": "ከእርስዎ ጋር ወደ የተለያዩ ሱቆች ሄደን ከመግዛትዎ በፊት መሣሪያዎችን እንመረምራለን።",
   "chat_id": "የዚህ ውይይት መለያ ቁጥር {chat_id} ነው።",
   "team_not_configured": "የቡድኑ ውይይት ገና አልተዋቀረም። ቦታ ማስያዣዎ ተቀምጧል፣ ግን ለቡድኑ አልተላከም።",
   "booking_list_heading": "የቅርብ ጊዜ ቦታ ማስያዣዎችዎ፦",
@@ -84,5 +84,10 @@
   "choose_weekday": "የሳምንቱን ቀን ይምረጡ።",
   "choose_date": "ትክክለኛውን ቀን ይምረጡ።",
   "choose_time": "ለ{date} ሰዓት ይምረጡ።",
-  "date_format": "{weekday}፣ {day} {month} {year}"
+  "date_format": "{weekday}፣ {day} {month} {year}",
+  "menu_check_device": "ያገኘሁትን መሣሪያ ያስመርምሩ",
+  "menu_shop_with_me": "በግዢ እርዱኝ",
+  "question_not_forwarded": "የቡድኑ ውይይት አሁን አይገኝም፤ ጥያቄዎ አልተላከም።",
+  "booking_notify_failed": "ቦታ ማስያዣዎ ተቀምጧል፣ ግን ለቡድኑ አልደረሰም። እባክዎ በቀጥታ ያነጋግሩን።",
+  "rating_not_allowed": "ይህ የደረጃ አገናኝ ከተጠናቀቁ የእርስዎ ቦታ ማስያዣዎች አይደለም።"
 }

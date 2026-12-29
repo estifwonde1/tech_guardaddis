@@ -46,7 +46,7 @@ class Repository:
 
     async def user_bookings(self, user_id: int):
         async with self.pool.acquire() as c:
-            return await c.fetch("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", user_id)
+            return await c.fetch("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10", user_id)
 
     async def get_booking(self, booking_id: int):
         async with self.pool.acquire() as c: return await c.fetchrow("SELECT * FROM bookings WHERE id=$1", booking_id)
@@ -83,6 +83,14 @@ class Repository:
         async with self.pool.acquire() as c: row = await c.fetchrow("SELECT user_id FROM support_messages WHERE team_message_id=$1", team_message_id)
         return row["user_id"] if row else None
 
-    async def add_rating(self, booking_id: int, user_id: int, rating: int, comment: str | None) -> None:
+    async def rating_allowed(self, booking_id: int, user_id: int) -> bool:
         async with self.pool.acquire() as c:
-            await c.execute("INSERT INTO ratings(booking_id,user_id,rating,comment) VALUES($1,$2,$3,$4) ON CONFLICT(booking_id) DO UPDATE SET rating=$3,comment=$4", booking_id, user_id, rating, comment)
+            return await c.fetchval("SELECT EXISTS(SELECT 1 FROM bookings WHERE id=$1 AND user_id=$2 AND status='done')", booking_id, user_id)
+
+    async def add_rating(self, booking_id: int, user_id: int, rating: int, comment: str | None) -> bool:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("""INSERT INTO ratings(booking_id,user_id,rating,comment)
+                SELECT $1,$2,$3,$4 FROM bookings WHERE id=$1 AND user_id=$2 AND status='done'
+                ON CONFLICT(booking_id) DO UPDATE SET rating=EXCLUDED.rating,comment=EXCLUDED.comment
+                WHERE ratings.user_id=EXCLUDED.user_id RETURNING booking_id""", booking_id, user_id, rating, comment)
+            return row is not None

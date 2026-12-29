@@ -10,6 +10,8 @@ Telegram booking bot for an independent device checking service in Addis Ababa. 
 4. Edit `config.json` to set prices in ETB, service areas, `capacity_per_slot`, and date/time slots. Each slot `id` must be unique. These are placeholders; replace them with your actual options.
 5. Start the bot with `docker compose up --build`.
 
+The database has no published host port and is reachable only on the Compose network. The sample password `booking` is for local development; before public hosting, set a long random `POSTGRES_PASSWORD` and use the same value in `DATABASE_URL`. If the database volume already exists, changing the environment variable alone does not rotate the stored PostgreSQL password.
+
 The bot creates its tables on startup. Each slot has a configurable capacity of three active bookings. Pending and assigned bookings count toward that capacity; Done, Cancelled, and No-show bookings release capacity. The bot serializes concurrent reservations and allows each worker to claim at most one booking per slot. Date buttons show the weekday and month in the customer’s language.
 
 ## Local development

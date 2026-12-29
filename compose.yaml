@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: booking
       POSTGRES_USER: booking
-      POSTGRES_PASSWORD: booking
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-booking}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,5 +19,14 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 volumes:
   postgres_data:

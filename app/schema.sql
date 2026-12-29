@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   assigned_user_id BIGINT, assigned_name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_slot_id_key;
 DROP INDEX IF EXISTS bookings_slot_active_uq;
 DROP INDEX IF EXISTS bookings_slot_reserved_uq;
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_worker_slot_uq ON bookings(slot_id,assigned_user_id) WHERE status='assigned' AND assigned_user_id IS NOT NULL;
