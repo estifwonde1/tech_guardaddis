@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: techguard-addis-bot-test
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: HEALTH_SERVER_ENABLED
+        value: "true"
+      - key: GROUP_ID
+        sync: false
+      - key: WORKER_IDS
+        sync: false

@@ -8,6 +8,10 @@ class Repository:
 
     @classmethod
     async def connect(cls, database_url: str) -> "Repository":
+        # Render may provide the legacy ``postgres://`` spelling; asyncpg expects
+        # ``postgresql://``. Keep URL options such as sslmode intact.
+        if database_url.startswith("postgres://"):
+            database_url = "postgresql://" + database_url[len("postgres://"):]
         pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10)
         async with pool.acquire() as conn:
             await conn.execute(Path(__file__).with_name("schema.sql").read_text())

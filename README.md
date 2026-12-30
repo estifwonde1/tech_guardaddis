@@ -72,6 +72,24 @@ docker compose --profile test rm --stop --force test-db
 
 The tests cover rolling weekday slots, capacity three, slot release, concurrent claims, confirmation idempotency, per-user active-booking and Ask Us limits, input normalization, team worker checks, stale callback handling, booking history, and rating ownership. They never connect to the bot’s `booking` database.
 
+## Render free Web Service (testing)
+
+`render.yaml` defines a free Docker Web Service that starts the normal long-polling bot. The optional HTTP listener runs inside that same process for Render health checks; local Compose and future worker deployments leave it disabled. The database schema is created when the bot starts, so a new, empty PostgreSQL database is supported.
+
+Create a PostgreSQL database in Render first, then create the Web Service from this repository using the blueprint. Use the database's **internal** connection URL when the database and service are in the same Render region. Render may show the URL with a `postgres://` prefix; the bot accepts that and `postgresql://`. Keep all credentials in the Render dashboard, not in this repository. Do not point the testing service at a production database.
+
+Set these service environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `BOT_TOKEN` | Token from BotFather |
+| `DATABASE_URL` | Render PostgreSQL internal URL for a separate test database |
+| `HEALTH_SERVER_ENABLED` | `true` (the blueprint sets this; Render supplies `PORT`) |
+| `GROUP_ID` | Private team group ID, or leave empty until configured |
+| `WORKER_IDS` | Comma-separated worker Telegram user IDs, or leave empty for initial testing |
+
+The HTTP listener binds to `0.0.0.0:$PORT` and answers `GET /health` with `200 OK`. The Telegram bot continues using long polling. Do not set `HEALTH_SERVER_ENABLED` on local Compose or a future paid worker deployment unless that process needs an HTTP health endpoint.
+
 ## User flow
 
 `/start` asks for Amharic or English. `/language` changes the saved language. `/chatid` replies with the current chat ID, including when no team group ID is configured. Booking has two service options, then device type and Single/Package for Check a device, area, weekday, exact date, time, phone, and a terms/price summary. The client pays the deposit and submits the reference for worker verification before the booking can be claimed. The assigned worker records the balance payment and can update the outcome. Ask Us messages go to the private group; replies sent as a group reply to the forwarded question return to the client.

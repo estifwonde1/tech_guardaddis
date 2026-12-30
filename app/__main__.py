@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from .config import Settings
 from .db import Repository
 from .handlers import router
+from .health import start_health_server
 
 async def main() -> None:
     load_dotenv()
@@ -36,9 +37,25 @@ async def main() -> None:
     bot=Bot(token)
     dp=Dispatcher()
     dp.include_router(router)
+    health_server=None
+    health_enabled=os.environ.get("HEALTH_SERVER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     try:
+        if health_enabled:
+            raw_port=os.environ.get("PORT")
+            if raw_port is None:
+                raise RuntimeError("PORT must be set when HEALTH_SERVER_ENABLED is enabled")
+            try:
+                port=int(raw_port)
+            except ValueError as exc:
+                raise RuntimeError("PORT must be an integer between 1 and 65535") from exc
+            if not 1 <= port <= 65535:
+                raise RuntimeError("PORT must be an integer between 1 and 65535")
+            health_server=await start_health_server(port)
         await dp.start_polling(bot,repo=repo,settings=settings,team_id=team_id,worker_ids=worker_ids)
     finally:
+        if health_server is not None:
+            health_server.close()
+            await health_server.wait_closed()
         await bot.session.close()
         await repo.close()
 
