@@ -29,13 +29,14 @@ python -m app
 
 ## Tests
 
-The booking and claim tests use a real PostgreSQL database and create a temporary schema. Set `DATABASE_TEST_URL` to a disposable test database URL, then run:
+The tests run in a separate Docker Compose test container. Compose starts an isolated `booking_test` PostgreSQL instance on tmpfs and installs pytest in the test image:
 
 ```sh
-pytest
+docker compose --profile test run --build --rm test
+docker compose --profile test rm --stop --force test-db
 ```
 
-Without `DATABASE_TEST_URL`, these integration tests are skipped. The tests cover slot exclusivity, slot release after cancellation, concurrent claims, and assigned-person-only status changes.
+The tests cover rolling weekday slots, capacity three, slot release, concurrent claims, booking history, and rating ownership. They never connect to the bot’s `booking` database.
 
 ## User flow
 

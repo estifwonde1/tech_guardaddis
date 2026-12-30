@@ -13,7 +13,9 @@ services:
       timeout: 5s
       retries: 10
   bot:
-    build: .
+    build:
+      context: .
+      target: runtime
     env_file: .env
     depends_on:
       db:
@@ -28,5 +30,29 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+  test-db:
+    image: postgres:16-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: booking_test
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d booking_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  test:
+    build:
+      context: .
+      target: test
+    profiles: ["test"]
+    depends_on:
+      test-db:
+        condition: service_healthy
+    environment:
+      DATABASE_TEST_URL: postgresql://test:test@test-db:5432/booking_test
 volumes:
   postgres_data:
