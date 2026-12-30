@@ -76,7 +76,7 @@ The tests cover rolling weekday slots, capacity three, slot release, concurrent 
 
 `render.yaml` defines a free Docker Web Service that starts the normal long-polling bot. The optional HTTP listener runs inside that same process for Render health checks; local Compose and future worker deployments leave it disabled. The database schema is created when the bot starts, so a new, empty PostgreSQL database is supported.
 
-Create a PostgreSQL database in Render first, then create the Web Service from this repository using the blueprint. Use the database's **internal** connection URL when the database and service are in the same Render region. Render may show the URL with a `postgres://` prefix; the bot accepts that and `postgresql://`. Keep all credentials in the Render dashboard, not in this repository. Do not point the testing service at a production database.
+Create a PostgreSQL database in Render first, in Frankfurt, then create the Web Service from this repository using the blueprint. The blueprint pins the Web Service to Frankfurt too, so it can use the database's **internal** connection URL. Render may show the URL with a `postgres://` prefix; the bot accepts that and `postgresql://`. Keep all credentials in the Render dashboard, not in this repository. Do not point the testing service at a production database.
 
 Set these service environment variables:
 
