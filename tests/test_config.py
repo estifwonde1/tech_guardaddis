@@ -11,6 +11,13 @@ def test_weekday_schedule_covers_a_rolling_window():
     assert {date.fromisoformat(slot.date).weekday() for slot in slots} == set(range(7))
     assert slots[0].date == "2026-12-30"
 
-def test_extra_device_price_is_loaded_from_config():
+def test_single_package_and_deposit_prices_are_loaded_from_config():
     settings = Settings.load("config.json")
-    assert settings.prices["extra_device"] == 300
+    assert settings.prices["check_device_single"] == 500
+    assert settings.prices["check_device_package"] == 900
+    assert settings.deposit_amounts == {"single": 100, "package": 150, "shop_with_me": 150}
+    assert settings.device_plan_hours == {"single": 1, "package": 2}
+    assert settings.deposit_hold_minutes == 60
+    assert settings.reschedule_min_hours == 24
+    assert settings.payment_accounts["telebirr_number"].strip()
+    assert settings.payment_accounts["bank_account"].strip()

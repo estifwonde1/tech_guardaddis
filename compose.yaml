@@ -54,5 +54,6 @@ services:
         condition: service_healthy
     environment:
       DATABASE_TEST_URL: postgresql://test:test@test-db:5432/booking_test
+      PYTHONPATH: /app
 volumes:
   postgres_data:
