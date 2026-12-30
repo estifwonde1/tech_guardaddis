@@ -1,7 +1,8 @@
 {
   "prices": {
     "check_device": 500,
-    "shop_with_me": 1200
+    "shop_with_me": 1200,
+    "extra_device": 300
   },
   "capacity_per_slot": 3,
   "booking_days_ahead": 28,

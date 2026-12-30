@@ -3,7 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.handlers import clean_single_line, is_team_worker, normalize_phone, stale_callback, stale_message
+from app.config import Settings
+from app.handlers import (begin_device, booking_summary, clean_single_line, is_team_worker,
+                          normalize_phone, stale_callback, stale_message)
+from app.i18n import tr
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -53,3 +56,27 @@ async def test_message_after_restart_asks_user_to_start_again():
     await stale_message(message, state, repo)
     state.clear.assert_awaited_once()
     assert "/start" in message.answer.await_args.args[0]
+
+
+@pytest.mark.parametrize("language", ["en", "am"])
+@pytest.mark.asyncio
+async def test_new_booking_start_checks_active_booking_limit(language):
+    state = SimpleNamespace(clear=AsyncMock(), update_data=AsyncMock(), set_state=AsyncMock())
+    message = SimpleNamespace(from_user=SimpleNamespace(id=404, full_name="Buyer"), answer=AsyncMock())
+    repo = SimpleNamespace(language=AsyncMock(return_value=language), active_booking_count=AsyncMock(return_value=2))
+    await begin_device(message, state, repo, "check_device")
+    repo.active_booking_count.assert_awaited_once_with(404)
+    assert message.answer.await_args.args[0] == tr(language, "active_booking_limit")
+    state.clear.assert_not_awaited()
+    state.set_state.assert_not_awaited()
+
+
+@pytest.mark.parametrize("language", ["en", "am"])
+def test_extra_device_note_is_only_in_check_device_summary(language):
+    settings = Settings.load("config.json")
+    data = {"service": "check_device", "device_type": "phone", "area": "Bole",
+            "slot_label": "Friday, Jan 2", "phone": "+251912345678"}
+    check_text = booking_summary(language, data, settings)
+    assert tr(language, "extra_device_note", price=300) in check_text
+    shop_text = booking_summary(language, {**data, "service": "shop_with_me"}, settings)
+    assert tr(language, "extra_device_note", price=300) not in shop_text

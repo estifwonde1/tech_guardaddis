@@ -32,6 +32,10 @@ class Repository:
                 GROUP BY slot_id HAVING COUNT(*) >= $2""", slot_ids, capacity)
         return set(slot_ids) - {r["slot_id"] for r in rows}
 
+    async def active_booking_count(self, user_id: int) -> int:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND status IN ('pending','assigned')", user_id)
+
     async def create_booking(self, data: dict[str, Any], capacity: int = 1, active_limit: int = 2) -> tuple[int, bool] | Literal["active_limit"] | None:
         request_id = UUID(data["request_id"])
         async with self.pool.acquire() as c:
@@ -40,9 +44,12 @@ class Repository:
                 await c.execute("SELECT pg_advisory_xact_lock($1::bigint)", data["user_id"])
                 existing = await c.fetchval("SELECT id FROM bookings WHERE user_id=$1 AND request_id=$2", data["user_id"], request_id)
                 if existing is not None: return existing, False
+                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
+                same_slot = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
+                    WHERE user_id=$1 AND slot_id=$2 AND status IN ('pending','assigned'))""", data["user_id"], data["slot_id"])
+                if same_slot: return "same_client_slot"
                 active = await c.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND status IN ('pending','assigned')", data["user_id"])
                 if active >= active_limit: return "active_limit"
-                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
                 count = await c.fetchval("""SELECT COUNT(*) FROM bookings
                     WHERE slot_id=$1 AND status IN ('pending','assigned')""", data["slot_id"])
                 if count >= capacity: return None

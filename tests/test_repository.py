@@ -103,6 +103,18 @@ async def test_active_booking_limit_is_serialized_per_user(repo):
     assert results.count("active_limit") == 4
     assert len(await repo.user_bookings(702)) == 2
 
+async def test_client_cannot_book_same_slot_twice_across_services(repo):
+    base = {"user_id": 704, "device_type": "phone", "area": "Bole", "slot_id": "same-client-slot",
+            "slot_label": "test time", "phone": "+251911111114", "price": 500}
+    payloads = [
+        {**base, "request_id": str(uuid.uuid4()), "service": "check_device"},
+        {**base, "request_id": str(uuid.uuid4()), "service": "shop_with_me"},
+    ]
+    results = await asyncio.gather(*(repo.create_booking(payload, capacity=3) for payload in payloads))
+    assert sum(isinstance(result, tuple) for result in results) == 1
+    assert results.count("same_client_slot") == 1
+    assert len(await repo.user_bookings(704)) == 1
+
 async def test_ask_us_limit_is_three_messages_in_ten_minutes(repo):
     await repo.save_user(703)
     assert [await repo.consume_ask_quota(703) for _ in range(4)] == [True, True, True, False]

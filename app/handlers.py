@@ -64,6 +64,13 @@ def options_kb(lang: str, values: list[tuple[str,str]], back: str = "back") -> I
 async def say_step(message: Message, lang: str, text: str, keyboard: InlineKeyboardMarkup):
     await message.answer(text, reply_markup=keyboard)
 
+def booking_summary(lang: str, data: dict, settings: Settings) -> str:
+    service=tr(lang,data["service"]); device=tr(lang,data["device_type"]); price=settings.prices[data["service"]]
+    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=data["phone"],price=price)
+    if data["service"]=="check_device":
+        text += "\n" + tr(lang,"extra_device_note",price=settings.prices["extra_device"])
+    return text
+
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext, repo: Repository):
     await state.clear()
@@ -95,6 +102,9 @@ async def help_cmd(message: Message,repo: Repository):
 
 async def begin_device(message: Message, state: FSMContext, repo: Repository, service: str):
     lang=await lang_for(message.from_user.id,repo)
+    if await repo.active_booking_count(message.from_user.id) >= 2:
+        await message.answer(tr(lang,"active_booking_limit"),reply_markup=menu_kb(lang))
+        return
     await state.clear(); await state.update_data(service=service,request_id=str(uuid.uuid4()))
     await state.set_state(BookingFlow.device)
     hint=tr(lang,"service_check_hint" if service=="check_device" else "service_shop_hint")
@@ -219,8 +229,8 @@ async def phone_step(message: Message,state: FSMContext,repo: Repository,setting
     if normalized is None:
         return await message.answer(tr(lang,"invalid"))
     data=await state.get_data(); await state.update_data(phone=normalized); await state.set_state(BookingFlow.summary)
-    service=tr(lang,data["service"]); device=tr(lang,data["device_type"]); price=settings.prices[data["service"]]
-    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=normalized,price=price)
+    data["phone"]=normalized
+    text=booking_summary(lang,data,settings)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"confirm"),callback_data="booking:confirm")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]])
     await message.answer(text,reply_markup=kb)
 
@@ -241,6 +251,8 @@ async def confirm_booking(call: CallbackQuery,state: FSMContext,repo: Repository
     lang=await lang_for(call.from_user.id,repo); await state.clear()
     if result == "active_limit":
         await call.message.answer(tr(lang,"active_booking_limit"),reply_markup=menu_kb(lang)); await call.answer(); return
+    if result == "same_client_slot":
+        await call.message.answer(tr(lang,"same_slot_booking"),reply_markup=menu_kb(lang)); await call.answer(); return
     if result is None:
         await call.message.answer(tr(lang,"slot_taken"),reply_markup=menu_kb(lang)); await call.answer(); return
     booking_id,created=result

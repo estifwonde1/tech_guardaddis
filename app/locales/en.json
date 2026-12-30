@@ -23,6 +23,8 @@
   "booking_created": "Your booking request is sent. We will tell you who is coming.",
   "booking_already_confirmed": "This booking is already confirmed.",
   "active_booking_limit": "You can have up to 2 active bookings. Finish or cancel one before booking again.",
+  "same_slot_booking": "You already have an active booking for this date and time. Please choose another time.",
+  "extra_device_note": "Want another device checked at the same place? Tell our checker. Extra devices cost {price} ETB each.",
   "slot_taken": "That time was just booked. Please choose another time.",
   "back": "Back",
   "cancel": "Cancel",
