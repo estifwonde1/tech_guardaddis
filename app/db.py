@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 import asyncpg
 
 class Repository:
@@ -31,18 +32,36 @@ class Repository:
                 GROUP BY slot_id HAVING COUNT(*) >= $2""", slot_ids, capacity)
         return set(slot_ids) - {r["slot_id"] for r in rows}
 
-    async def create_booking(self, data: dict[str, Any], capacity: int = 1) -> int | None:
+    async def create_booking(self, data: dict[str, Any], capacity: int = 1, active_limit: int = 2) -> tuple[int, bool] | Literal["active_limit"] | None:
+        request_id = UUID(data["request_id"])
         async with self.pool.acquire() as c:
             async with c.transaction():
                 await c.execute("INSERT INTO users(telegram_id) VALUES($1) ON CONFLICT DO NOTHING", data["user_id"])
+                await c.execute("SELECT pg_advisory_xact_lock($1::bigint)", data["user_id"])
+                existing = await c.fetchval("SELECT id FROM bookings WHERE user_id=$1 AND request_id=$2", data["user_id"], request_id)
+                if existing is not None: return existing, False
+                active = await c.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND status IN ('pending','assigned')", data["user_id"])
+                if active >= active_limit: return "active_limit"
                 await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
                 count = await c.fetchval("""SELECT COUNT(*) FROM bookings
                     WHERE slot_id=$1 AND status IN ('pending','assigned')""", data["slot_id"])
                 if count >= capacity: return None
-                row = await c.fetchrow("""INSERT INTO bookings(user_id,service,device_type,area,slot_id,slot_label,phone,price)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id""",
-                    data["user_id"], data["service"], data["device_type"], data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"])
-                return row["id"]
+                row = await c.fetchrow("""INSERT INTO bookings(request_id,user_id,service,device_type,area,slot_id,slot_label,phone,price)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id""",
+                    request_id, data["user_id"], data["service"], data["device_type"], data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"])
+                return row["id"], True
+
+    async def consume_ask_quota(self, user_id: int, limit: int = 3, window_seconds: int = 600) -> bool:
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                row = await c.fetchrow("""INSERT INTO ask_us_limits(user_id,window_started,count)
+                    VALUES($1,now(),1)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                      window_started=CASE WHEN ask_us_limits.window_started <= now()-make_interval(secs=>$3::double precision) THEN now() ELSE ask_us_limits.window_started END,
+                      count=CASE WHEN ask_us_limits.window_started <= now()-make_interval(secs=>$3::double precision) THEN 1 ELSE ask_us_limits.count+1 END
+                    WHERE ask_us_limits.window_started <= now()-make_interval(secs=>$3::double precision) OR ask_us_limits.count < $2
+                    RETURNING count""", user_id, limit, window_seconds)
+                return row is not None
 
     async def user_bookings(self, user_id: int):
         async with self.pool.acquire() as c:

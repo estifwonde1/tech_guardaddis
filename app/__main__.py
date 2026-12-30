@@ -15,6 +15,13 @@ async def main() -> None:
     database_url=os.environ.get("DATABASE_URL")
     group_id_value = os.environ.get("GROUP_ID") if "GROUP_ID" in os.environ else os.environ.get("TEAM_GROUP_ID")
     team_id = group_id_value or None
+    worker_ids_raw=os.environ.get("WORKER_IDS","").strip()
+    try:
+        worker_ids={int(value.strip()) for value in worker_ids_raw.split(",") if value.strip()}
+    except ValueError as exc:
+        raise RuntimeError("WORKER_IDS must be comma-separated numeric Telegram user IDs") from exc
+    if any(user_id <= 0 for user_id in worker_ids):
+        raise RuntimeError("WORKER_IDS must contain positive Telegram user IDs")
     if not token or not database_url:
         raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in .env")
     if team_id:
@@ -30,7 +37,7 @@ async def main() -> None:
     dp=Dispatcher()
     dp.include_router(router)
     try:
-        await dp.start_polling(bot,repo=repo,settings=settings,team_id=team_id)
+        await dp.start_polling(bot,repo=repo,settings=settings,team_id=team_id,worker_ids=worker_ids)
     finally:
         await bot.session.close()
         await repo.close()

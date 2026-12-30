@@ -6,13 +6,13 @@ Telegram booking bot for an independent device checking service in Addis Ababa. 
 
 1. Create the bot in BotFather and copy its token.
 2. Add the bot to a private team group. Give it permission to post messages. For group replies to Ask Us questions, enable group message visibility for the bot in BotFather (disable privacy mode), or make it an administrator.
-3. Copy `.env.example` to `.env`, then set `BOT_TOKEN` and `DATABASE_URL`. Set `GROUP_ID` to the private team group chat ID (usually a negative number); it can be left blank while you use `/chatid` in the team group. The older `TEAM_GROUP_ID` variable is also accepted. Compose starts the database service named `db`, so the example database URL works from the bot container.
+3. Copy `.env.example` to `.env`, then set `BOT_TOKEN`, a long random `POSTGRES_PASSWORD`, and `DATABASE_URL` using that same password. Set `GROUP_ID` to the private team group chat ID (usually a negative number); it can be left blank while you use `/chatid` in the team group. Set `WORKER_IDS` to comma-separated positive Telegram user IDs for the three workers. Only these IDs can claim bookings, change booking status, or reply to Ask Us messages. The older `TEAM_GROUP_ID` variable is also accepted.
 4. Edit `config.json` to set prices in ETB, service areas, `capacity_per_slot`, and date/time slots. Each slot `id` must be unique. These are placeholders; replace them with your actual options.
 5. Start the bot with `docker compose up --build`.
 
-The database has no published host port and is reachable only on the Compose network. The sample password `booking` is for local development; before public hosting, set a long random `POSTGRES_PASSWORD` and use the same value in `DATABASE_URL`. If the database volume already exists, changing the environment variable alone does not rotate the stored PostgreSQL password.
+The database has no published host port and is reachable only on the Compose network. Compose requires `POSTGRES_PASSWORD`; it has no fallback. If the database volume already exists, changing `.env` alone does not rotate its stored password. To change the password on an existing volume, first start the database, then run `docker compose exec db psql -U booking -d booking -c "ALTER USER booking WITH PASSWORD 'NEW_LONG_RANDOM_PASSWORD';"`, and update both `POSTGRES_PASSWORD` and the password in `DATABASE_URL` in `.env` to match. Restart the bot with `docker compose up -d --force-recreate bot`.
 
-The bot creates its tables on startup. Each slot has a configurable capacity of three active bookings. Pending and assigned bookings count toward that capacity; Done, Cancelled, and No-show bookings release capacity. The bot serializes concurrent reservations and allows each worker to claim at most one booking per slot. Date buttons show the weekday and month in the customer’s language.
+The bot creates or migrates its tables on startup. Each slot has a configurable capacity of three active bookings. Each client can have at most two active bookings. Pending and assigned bookings count toward these limits; Done, Cancelled, and No-show bookings release capacity. Confirm is database-idempotent, concurrent reservations are serialized, and each worker can claim at most one booking per slot. Each user can send three Ask Us messages per ten minutes. Date buttons show the weekday and month in the customer’s language. In-progress steps use memory; after a restart, stale buttons ask the user to start again.
 
 ## Local development
 
@@ -36,7 +36,7 @@ docker compose --profile test run --build --rm test
 docker compose --profile test rm --stop --force test-db
 ```
 
-The tests cover rolling weekday slots, capacity three, slot release, concurrent claims, booking history, and rating ownership. They never connect to the bot’s `booking` database.
+The tests cover rolling weekday slots, capacity three, slot release, concurrent claims, confirmation idempotency, per-user active-booking and Ask Us limits, input normalization, team worker checks, stale callback handling, booking history, and rating ownership. They never connect to the bot’s `booking` database.
 
 ## User flow
 

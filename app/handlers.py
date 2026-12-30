@@ -1,5 +1,7 @@
 from datetime import date
 import re
+import unicodedata
+import uuid
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
@@ -20,6 +22,22 @@ class QuestionFlow(StatesGroup): question = State()
 class RatingFlow(StatesGroup): stars = State(); comment = State()
 
 DEVICES = ("phone", "laptop", "tablet")
+
+def clean_single_line(value: str, max_length: int = 120) -> str:
+    clean = "".join(" " if char.isspace() else char for char in value if char.isspace() or not unicodedata.category(char).startswith("C"))
+    return " ".join(clean.split())[:max_length]
+
+def normalize_phone(value: str) -> str | None:
+    if not value or len(value) > 32 or not re.fullmatch(r"[+0-9() .-]+", value): return None
+    compact = re.sub(r"[() .-]", "", value)
+    if re.fullmatch(r"0[97]\d{8}", compact): return "+251" + compact[1:]
+    if re.fullmatch(r"\+251[97]\d{8}", compact): return compact
+    if compact.startswith("+251"): return None
+    if re.fullmatch(r"\+[1-9]\d{7,14}", compact): return compact
+    return None
+
+def is_team_worker(chat_id: int, team_id: int | None, user_id: int, worker_ids: set[int]) -> bool:
+    return team_id is not None and chat_id == team_id and user_id in worker_ids
 
 async def lang_for(user_id: int, repo: Repository) -> str: return await repo.language(user_id)
 def ordinal_day(day: int) -> str:
@@ -49,7 +67,7 @@ async def say_step(message: Message, lang: str, text: str, keyboard: InlineKeybo
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext, repo: Repository):
     await state.clear()
-    await repo.save_user(message.from_user.id, name=message.from_user.full_name)
+    await repo.save_user(message.from_user.id, name=clean_single_line(message.from_user.full_name))
     await message.answer(tr(await lang_for(message.from_user.id,repo),"choose_language"), reply_markup=language_kb())
 
 
@@ -66,7 +84,7 @@ async def language_command(message: Message, repo: Repository):
 async def set_language(call: CallbackQuery, repo: Repository):
     lang=call.data.split(":",1)[1]
     if lang not in {"en","am"}: return await call.answer()
-    await repo.save_user(call.from_user.id,lang,name=call.from_user.full_name)
+    await repo.save_user(call.from_user.id,lang,name=clean_single_line(call.from_user.full_name))
     await call.answer()
     await call.message.answer(tr(lang,"language_saved"))
     await call.message.answer(tr(lang,"menu_title"),reply_markup=menu_kb(lang))
@@ -77,7 +95,7 @@ async def help_cmd(message: Message,repo: Repository):
 
 async def begin_device(message: Message, state: FSMContext, repo: Repository, service: str):
     lang=await lang_for(message.from_user.id,repo)
-    await state.clear(); await state.update_data(service=service)
+    await state.clear(); await state.update_data(service=service,request_id=str(uuid.uuid4()))
     await state.set_state(BookingFlow.device)
     hint=tr(lang,"service_check_hint" if service=="check_device" else "service_shop_hint")
     await say_step(message,lang,hint+"\n"+tr(lang,"choose_device"),options_kb(lang,[(d,d) for d in DEVICES]))
@@ -179,7 +197,7 @@ async def pick_date(call: CallbackQuery,state: FSMContext,repo: Repository,setti
 
 @router.message(BookingFlow.other_area)
 async def typed_area(message: Message,state: FSMContext,repo: Repository,settings: Settings):
-    area=(message.text or "").strip()
+    area=clean_single_line(message.text or "")
     if not area or len(area)>120:
         return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid"))
     await state.update_data(area=area); lang=await lang_for(message.from_user.id,repo)
@@ -197,11 +215,12 @@ async def pick_slot(call: CallbackQuery,state: FSMContext,repo: Repository,setti
 
 async def phone_step(message: Message,state: FSMContext,repo: Repository,settings: Settings,phone: str):
     lang=await lang_for(message.from_user.id,repo)
-    if not 7 <= len(phone) <= 32 or not re.fullmatch(r"[+0-9() .-]+",phone) or sum(ch.isdigit() for ch in phone)<7:
+    normalized=normalize_phone(phone)
+    if normalized is None:
         return await message.answer(tr(lang,"invalid"))
-    data=await state.get_data(); await state.update_data(phone=phone); await state.set_state(BookingFlow.summary)
+    data=await state.get_data(); await state.update_data(phone=normalized); await state.set_state(BookingFlow.summary)
     service=tr(lang,data["service"]); device=tr(lang,data["device_type"]); price=settings.prices[data["service"]]
-    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=phone,price=price)
+    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=normalized,price=price)
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"confirm"),callback_data="booking:confirm")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]])
     await message.answer(text,reply_markup=kb)
 
@@ -216,18 +235,23 @@ async def typed_phone(message: Message,state: FSMContext,repo: Repository,settin
     await phone_step(message,state,repo,settings,message.text.strip())
 
 @router.callback_query(F.data=="booking:confirm",BookingFlow.summary)
-async def confirm_booking(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings,team_id: int):
+async def confirm_booking(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings,team_id: int | None):
     data=await state.get_data(); data.update(user_id=call.from_user.id,price=settings.prices[data["service"]])
-    booking_id=await repo.create_booking(data,settings.capacity_per_slot)
+    result=await repo.create_booking(data,settings.capacity_per_slot,active_limit=2)
     lang=await lang_for(call.from_user.id,repo); await state.clear()
-    if booking_id is None:
+    if result == "active_limit":
+        await call.message.answer(tr(lang,"active_booking_limit"),reply_markup=menu_kb(lang)); await call.answer(); return
+    if result is None:
         await call.message.answer(tr(lang,"slot_taken"),reply_markup=menu_kb(lang)); await call.answer(); return
+    booking_id,created=result
+    if not created:
+        await call.message.answer(tr(lang,"booking_already_confirmed"),reply_markup=menu_kb(lang)); await call.answer(); return
     if team_id is None:
         await call.message.answer(tr(lang,"team_not_configured"),reply_markup=menu_kb(lang))
         await call.answer()
         return
     team_lang="en"
-    text=tr(team_lang,"team_new_booking",id=booking_id,name=call.from_user.full_name,user_id=call.from_user.id,service=tr(team_lang,data["service"]),device=tr(team_lang,data["device_type"]),area=data["area"],slot=data["slot_label"],phone=data["phone"],price=data["price"])
+    text=tr(team_lang,"team_new_booking",id=booking_id,name=clean_single_line(call.from_user.full_name),user_id=call.from_user.id,service=tr(team_lang,data["service"]),device=tr(team_lang,data["device_type"]),area=clean_single_line(data["area"]),slot=data["slot_label"],phone=data["phone"],price=data["price"])
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(team_lang,"take_it"),callback_data=f"claim:{booking_id}")]])
     try:
         await call.bot.send_message(team_id,text,reply_markup=kb)
@@ -279,9 +303,9 @@ async def back_from_text(message: Message,state: FSMContext,repo: Repository,set
     await state.set_state(BookingFlow.slot); await show_times(message,state,repo,settings,lang,data["selected_date"])
 
 @router.callback_query(F.data.startswith("claim:"))
-async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int):
-    if team_id is None or call.message.chat.id != team_id: return await call.answer()
-    booking_id=int(call.data.split(":")[1]); name=call.from_user.full_name
+async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int]):
+    if not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids): return await call.answer()
+    booking_id=int(call.data.split(":")[1]); name=clean_single_line(call.from_user.full_name)
     if not await repo.claim(booking_id,call.from_user.id,name):
         await call.answer(tr("en","already_claimed"),show_alert=True); return
     row=await repo.get_booking(booking_id); lang=await lang_for(row["user_id"],repo)
@@ -290,8 +314,8 @@ async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int):
     await call.message.edit_reply_markup(reply_markup=kb); await call.answer(tr("en","claimed",id=booking_id,name=name))
 
 @router.callback_query(F.data.startswith("status:"))
-async def set_status(call: CallbackQuery,repo: Repository,team_id: int):
-    if team_id is None or call.message.chat.id!=team_id:return await call.answer()
+async def set_status(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int]):
+    if not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids):return await call.answer()
     _,bid_s,status=call.data.split(":"); bid=int(bid_s)
     if not await repo.update_status(bid,call.from_user.id,status): return await call.answer(tr("en","only_assigned"),show_alert=True)
     row=await repo.get_booking(bid); lang=await lang_for(row["user_id"],repo)
@@ -323,17 +347,20 @@ async def rating_comment(message: Message,state: FSMContext,repo: Repository):
 
 @router.message(F.text.in_(["Ask us","ይጠይቁን"]))
 async def ask_start(message: Message,state: FSMContext,repo: Repository):
-    await repo.save_user(message.from_user.id,name=message.from_user.full_name)
+    await repo.save_user(message.from_user.id,name=clean_single_line(message.from_user.full_name))
     lang=await lang_for(message.from_user.id,repo); await state.set_state(QuestionFlow.question)
     await message.answer(tr(lang,"question_prompt"),reply_markup=nav_kb(lang))
 @router.message(QuestionFlow.question,F.text)
 async def forward_question(message: Message,state: FSMContext,repo: Repository,team_id: int | None):
     lang=await lang_for(message.from_user.id,repo)
     if message.text in ("Cancel","ሰርዝ"): return await cancel_flow(message,state,repo)
+    if not await repo.consume_ask_quota(message.from_user.id):
+        await state.clear()
+        return await message.answer(tr(lang,"ask_limit"),reply_markup=menu_kb(lang))
     if team_id is None:
         await state.clear()
         return await message.answer(tr(lang,"question_not_forwarded"),reply_markup=menu_kb(lang))
-    header=tr("en","team_question",name=message.from_user.full_name,username=message.from_user.username or "-",user_id=message.from_user.id)
+    header=tr("en","team_question",name=clean_single_line(message.from_user.full_name),username=clean_single_line(message.from_user.username or "-",64),user_id=message.from_user.id)
     question=message.text or ""
     body=header+"\n\n"+question
     if len(body)>4000: body=body[:3999]+"…"
@@ -346,8 +373,8 @@ async def forward_question(message: Message,state: FSMContext,repo: Repository,t
     await message.answer(tr(lang,"question_sent"),reply_markup=menu_kb(lang))
 
 @router.message(F.chat.type.in_({"group","supergroup"}),F.reply_to_message)
-async def team_reply(message: Message,repo: Repository,team_id: int):
-    if team_id is None or message.chat.id!=team_id or not message.text:return
+async def team_reply(message: Message,repo: Repository,team_id: int | None,worker_ids: set[int]):
+    if not is_team_worker(message.chat.id,team_id,message.from_user.id,worker_ids) or not message.text:return
     user_id=await repo.support_user(message.reply_to_message.message_id)
     if user_id:
         lang=await lang_for(user_id,repo); await message.bot.send_message(user_id,tr(lang,"team_reply",reply=message.text))
@@ -368,3 +395,18 @@ async def my_booking(message: Message,repo: Repository):
 async def my_cancel(call: CallbackQuery,repo: Repository):
     bid=int(call.data.split(":")[1]); ok=await repo.cancel_booking(bid,call.from_user.id); lang=await lang_for(call.from_user.id,repo)
     await call.message.answer(tr(lang,"booking_cancelled" if ok else "booking_none")); await call.answer()
+
+@router.callback_query()
+async def stale_callback(call: CallbackQuery,state: FSMContext,repo: Repository):
+    await state.clear()
+    lang=await lang_for(call.from_user.id,repo)
+    await call.answer()
+    if call.message:
+        await call.message.answer(tr(lang,"flow_expired"),reply_markup=menu_kb(lang))
+
+@router.message(F.chat.type == "private")
+async def stale_message(message: Message,state: FSMContext,repo: Repository):
+    if message.from_user is None: return
+    await state.clear()
+    lang=await lang_for(message.from_user.id,repo)
+    await message.answer(tr(lang,"flow_expired"),reply_markup=menu_kb(lang))
