@@ -11,17 +11,30 @@ from app.i18n import tr
 
 @pytest.mark.parametrize("value,expected", [
     ("0912345678", "+251912345678"),
+    ("0712345678", "+251712345678"),
     ("07 1234 5678", "+251712345678"),
+    ("251912345678", "+251912345678"),
+    ("251712345678", "+251712345678"),
+    ("+251912345678", "+251912345678"),
     ("+251 91 234 5678", "+251912345678"),
-    ("+1 (202) 555-0100", "+12025550100"),
+    ("+251 90 018 7132", "+251900187132"),
 ])
-def test_phone_normalizes_ethiopian_and_international_numbers(value, expected):
+def test_phone_normalizes_only_ethiopian_mobile_numbers(value, expected):
     assert normalize_phone(value) == expected
 
 
-@pytest.mark.parametrize("value", ["12345678", "+251812345678", "+1", "++251912345678", "091234567"])
+@pytest.mark.parametrize("value", [
+    "12345678", "+251812345678", "251812345678", "+12025550100", "12025550100",
+    "++251912345678", "091234567", "0812345678", "0111234567", "251123456789",
+])
 def test_phone_rejects_invalid_numbers(value):
     assert normalize_phone(value) is None
+
+
+def test_phone_error_text_is_bilingual_and_asks_for_ethiopian_number():
+    assert "Ethiopian mobile number starting with 09 or 07" in tr("en", "phone_invalid")
+    assert "09" in tr("am", "phone_invalid") and "07" in tr("am", "phone_invalid")
+    assert "ይጻፉ" in tr("am", "phone_invalid")
 
 
 def test_single_line_text_removes_controls_and_collapses_newlines():

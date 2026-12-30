@@ -18,6 +18,7 @@
   "no_slots": "There are no free times right now. Please contact us.",
   "ask_phone": "Share your phone number or type it here.",
   "share_phone": "Share phone number",
+  "phone_invalid": "Please share an Ethiopian mobile number starting with 09 or 07, or type it here.",
   "summary": "Booking summary\nService: {service}\nDevice: {device}\nArea: {area}\nTime: {slot}\nPhone: {phone}\nPrice: {price} ETB",
   "confirm": "Confirm booking",
   "booking_created": "Your booking request is sent. We will tell you who is coming.",

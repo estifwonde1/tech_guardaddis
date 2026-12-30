@@ -32,8 +32,7 @@ def normalize_phone(value: str) -> str | None:
     compact = re.sub(r"[() .-]", "", value)
     if re.fullmatch(r"0[97]\d{8}", compact): return "+251" + compact[1:]
     if re.fullmatch(r"\+251[97]\d{8}", compact): return compact
-    if compact.startswith("+251"): return None
-    if re.fullmatch(r"\+[1-9]\d{7,14}", compact): return compact
+    if re.fullmatch(r"251[97]\d{8}", compact): return "+" + compact
     return None
 
 def is_team_worker(chat_id: int, team_id: int | None, user_id: int, worker_ids: set[int]) -> bool:
@@ -227,7 +226,7 @@ async def phone_step(message: Message,state: FSMContext,repo: Repository,setting
     lang=await lang_for(message.from_user.id,repo)
     normalized=normalize_phone(phone)
     if normalized is None:
-        return await message.answer(tr(lang,"invalid"))
+        return await message.answer(tr(lang,"phone_invalid"))
     data=await state.get_data(); await state.update_data(phone=normalized); await state.set_state(BookingFlow.summary)
     data["phone"]=normalized
     text=booking_summary(lang,data,settings)
@@ -236,7 +235,8 @@ async def phone_step(message: Message,state: FSMContext,repo: Repository,setting
 
 @router.message(BookingFlow.phone,F.contact)
 async def contact_phone(message: Message,state: FSMContext,repo: Repository,settings: Settings):
-    if message.contact.user_id and message.contact.user_id != message.from_user.id: return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid"))
+    if message.contact.user_id and message.contact.user_id != message.from_user.id:
+        return await message.answer(tr(await lang_for(message.from_user.id,repo),"phone_invalid"))
     await phone_step(message,state,repo,settings,message.contact.phone_number)
 @router.message(BookingFlow.phone,F.text)
 async def typed_phone(message: Message,state: FSMContext,repo: Repository,settings: Settings):
