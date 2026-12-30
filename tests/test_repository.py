@@ -1,6 +1,7 @@
 import asyncio
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 import pytest
@@ -54,6 +55,11 @@ async def test_only_one_team_member_can_claim_booking(repo):
     assert row["assigned_user_id"] in (301, 302)
     winner = row["assigned_user_id"]
     assert not await repo.update_status(booking_id, 999, "done")
+    assert not await repo.update_status(booking_id, winner, "done")
+    payment_id, amount = await repo.record_balance_payment(booking_id, winner, "cash", None)
+    assert amount == 1200
+    payment = await repo.pool.fetchrow("SELECT * FROM payments WHERE id=$1", payment_id)
+    assert payment["amount"] == 1200 and payment["worker_id"] == winner and payment["method"] == "cash"
     assert await repo.update_status(booking_id, winner, "done")
     assert await repo.free_slots(["claim-slot"]) == {"claim-slot"}
     assert await repo.rating_allowed(booking_id, 201)
@@ -83,6 +89,8 @@ async def test_slot_capacity_is_three_and_each_worker_gets_one_booking(repo):
     assert not await repo.claim(booking_ids[1], 601, "Worker 1")
     assert await repo.claim(booking_ids[1], 602, "Worker 2")
     assert await repo.claim(booking_ids[2], 603, "Worker 3")
+    balance_payment=await repo.record_balance_payment(booking_ids[0],601,"cash",None)
+    assert isinstance(balance_payment,tuple) and balance_payment[1]==500
     assert await repo.update_status(booking_ids[0], 601, "done")
     assert await repo.free_slots(["capacity-slot"], capacity=3) == {"capacity-slot"}
 
@@ -114,6 +122,170 @@ async def test_client_cannot_book_same_slot_twice_across_services(repo):
     assert sum(isinstance(result, tuple) for result in results) == 1
     assert results.count("same_client_slot") == 1
     assert len(await repo.user_bookings(704)) == 1
+
+async def test_package_option_is_stored_and_visible_on_booking(repo):
+    payload = {"user_id": 705, "request_id": str(uuid.uuid4()), "service": "check_device", "device_type": "tablet",
+               "device_plan": "package", "area": "Bole", "slot_id": "package-slot", "slot_label": "test time",
+               "phone": "+251911111115", "price": 900}
+    booking_id, _created = await repo.create_booking(payload)
+    booking = await repo.get_booking(booking_id)
+    assert booking["device_plan"] == "package"
+    assert booking["price"] == 900
+
+async def test_balance_payment_reference_is_unique_across_payment_types(repo):
+    base = {"service": "check_device", "device_type": "phone", "device_plan": "single", "area": "Bole",
+            "slot_label": "test time", "phone": "+251911111116", "price": 500}
+    first_id = (await repo.create_booking({**base,"user_id":706,"request_id":str(uuid.uuid4()),"slot_id":"pay-ref-1"}))[0]
+    second_id = (await repo.create_booking({**base,"user_id":707,"request_id":str(uuid.uuid4()),"slot_id":"pay-ref-2"}))[0]
+    assert await repo.claim(first_id,801,"Worker")
+    assert await repo.claim(second_id,802,"Worker")
+    first_payment = await repo.record_balance_payment(first_id,801,"bank","TX-100")
+    assert isinstance(first_payment,tuple)
+    async with repo.pool.acquire() as conn:
+        await conn.execute("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,status,worker_id,paid_at,processed_at)
+            VALUES($1,'deposit',100,'telebirr','DEP-200','verified',801,now(),now())""", first_id)
+    assert await repo.record_balance_payment(second_id,802,"telebirr","tx-100") == "reference_used"
+
+async def test_payment_totals_include_deposits_grouped_by_worker_and_method(repo):
+    booking_id = (await repo.create_booking({"user_id":708,"request_id":str(uuid.uuid4()),"service":"check_device",
+        "device_type":"phone","area":"Bole","slot_id":"deposit-total-slot","slot_label":"test time",
+        "phone":"+251911111117","price":500}))[0]
+    async with repo.pool.acquire() as conn:
+        await conn.execute("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,status,worker_id,paid_at,processed_at)
+            VALUES($1,'deposit',100,'telebirr','DEP-TOTAL','verified',803,now(),now())""", booking_id)
+    totals = await repo.payment_totals()
+    assert any(row["worker_id"]==803 and row["method"]=="telebirr" and row["payment_type"]=="deposit" and row["amount"]==100 for row in totals)
+
+async def test_deposit_holds_slot_and_counts_toward_client_limit(repo):
+    start=datetime.now(timezone.utc)+timedelta(days=2)
+    base={"user_id":901,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone","device_plan":"single",
+          "area":"Bole","slot_id":"deposit-hold-slot","slot_label":"test time","slot_starts_at":start,
+          "phone":"+251911111118","price":500}
+    booking_id,_=await repo.create_booking(base,capacity=1,deposit_amount=100,deposit_hold_minutes=60)
+    row=await repo.get_booking(booking_id)
+    assert row["status"]=="awaiting_deposit" and row["deposit_required"]==100
+    assert row["deposit_deadline"]>datetime.now(timezone.utc)
+    assert await repo.active_booking_count(901)==1
+    assert await repo.free_slots(["deposit-hold-slot"],capacity=1)==set()
+
+async def test_rejected_deposit_can_be_resent_and_only_verified_booking_is_claimable(repo):
+    start=datetime.now(timezone.utc)+timedelta(days=3)
+    payload={"user_id":902,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"tablet","device_plan":"package",
+        "area":"Bole","slot_id":"deposit-review-slot","slot_label":"test time","slot_starts_at":start,"phone":"+251911111119","price":900}
+    booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=150)
+    assert await repo.claim(booking_id,811,"Worker") is False
+    first=await repo.submit_deposit(booking_id,902,"telebirr","DEP-REJECT-1")
+    assert isinstance(first,int)
+    assert await repo.claim(booking_id,811,"Worker") is False
+    user_id,returned_booking=await repo.decide_deposit(first,812,False)
+    assert (user_id,returned_booking)==(902,booking_id)
+    row=await repo.get_booking(booking_id)
+    assert row["status"]=="awaiting_deposit" and row["deposit_deadline"]>datetime.now(timezone.utc)
+    second=await repo.submit_deposit(booking_id,902,"bank","DEP-VERIFY-2")
+    assert isinstance(second,int)
+    await repo.decide_deposit(second,813,True)
+    row=await repo.get_booking(booking_id)
+    assert row["status"]=="pending"
+    assert await repo.claim(booking_id,811,"Worker")
+    deposit=await repo.pool.fetchrow("SELECT * FROM payments WHERE id=$1",second)
+    assert deposit["status"]=="verified" and deposit["worker_id"]==813 and deposit["paid_at"] is not None
+    assert await repo.balance_due_for_worker(booking_id,811)==750
+
+async def test_expired_unpaid_booking_releases_slot_but_verification_does_not(repo):
+    def payload(user_id,slot):
+        return {"user_id":user_id,"request_id":str(uuid.uuid4()),"service":"shop_with_me","device_type":"phone","device_plan":"single",
+            "area":"Bole","slot_id":slot,"slot_label":"test time","slot_starts_at":datetime.now(timezone.utc)+timedelta(days=2),
+            "phone":"+251911111120","price":1200}
+    expired_id,_=await repo.create_booking(payload(904,"expired-slot"),capacity=1,deposit_amount=150)
+    verifying_id,_=await repo.create_booking(payload(905,"verifying-slot"),capacity=1,deposit_amount=150)
+    payment_id=await repo.submit_deposit(verifying_id,905,"bank","DEP-WAITING")
+    assert isinstance(payment_id,int)
+    async with repo.pool.acquire() as conn:
+        await conn.execute("UPDATE bookings SET deposit_deadline=now()-interval '1 second' WHERE id=$1",expired_id)
+        await conn.execute("UPDATE bookings SET deposit_deadline=now()-interval '1 second' WHERE id=$1",verifying_id)
+    expired=await repo.expire_unpaid_bookings()
+    assert any(row["id"]==expired_id for row in expired)
+    assert not any(row["id"]==verifying_id for row in expired)
+    assert (await repo.get_booking(expired_id))["status"]=="cancelled"
+    assert (await repo.get_booking(verifying_id))["status"]=="awaiting_verification"
+    assert await repo.free_slots(["expired-slot"],capacity=1)=={"expired-slot"}
+    assert await repo.free_slots(["verifying-slot"],capacity=1)==set()
+
+async def test_team_cancellation_marks_refund_due_but_client_cancellation_keeps_deposit(repo):
+    start=datetime.now(timezone.utc)+timedelta(days=2)
+    async def paid_booking(user_id,slot,reference):
+        data={"user_id":user_id,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone","device_plan":"single",
+              "area":"Bole","slot_id":slot,"slot_label":"test time","slot_starts_at":start,"phone":"+251911111121","price":500}
+        bid,_=await repo.create_booking(data,capacity=3,deposit_amount=100)
+        pid=await repo.submit_deposit(bid,user_id,"telebirr",reference)
+        await repo.decide_deposit(pid,814,True)
+        return bid
+    team_cancelled=await paid_booking(906,"refund-slot-1","DEP-REFUND-1")
+    client_cancelled=await paid_booking(907,"refund-slot-2","DEP-REFUND-2")
+    assert await repo.claim(team_cancelled,815,"Assigned")
+    assert await repo.update_status(team_cancelled,815,"cancelled")
+    assert await repo.refund_amount_due(team_cancelled)==100
+    assert await repo.mark_refunded(team_cancelled,816)==100
+    assert await repo.refund_amount_due(team_cancelled)==0
+    assert await repo.cancel_booking(client_cancelled,907)
+    assert await repo.refund_amount_due(client_cancelled)==0
+
+async def test_reschedule_once_keeps_deposit_clears_worker_and_enforces_24_hours(repo):
+    old_start=datetime.now(timezone.utc)+timedelta(days=3)
+    payload={"user_id":908,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone","device_plan":"single",
+        "area":"Bole","slot_id":"old-reschedule-slot","slot_label":"old time","slot_starts_at":old_start,
+        "phone":"+251911111122","price":500}
+    booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=100)
+    deposit_id=await repo.submit_deposit(booking_id,908,"bank","DEP-RESCHEDULE")
+    await repo.decide_deposit(deposit_id,817,True)
+    assert await repo.claim(booking_id,818,"Worker")
+    result=await repo.reschedule_booking(booking_id,908,"old-reschedule-slot",old_start,"new-reschedule-slot","new time",
+        datetime.now(timezone.utc)+timedelta(days=4),3,24)
+    assert result=="moved"
+    row=await repo.get_booking(booking_id)
+    assert row["slot_id"]=="new-reschedule-slot" and row["status"]=="pending"
+    assert row["assigned_user_id"] is None and row["rescheduled"] is True
+    assert await repo.balance_due_for_worker(booking_id,818) is None
+    assert await repo.pool.fetchval("SELECT COUNT(*) FROM payments WHERE booking_id=$1 AND payment_type='deposit' AND status='verified'",booking_id)==1
+    assert await repo.reschedule_booking(booking_id,908,"new-reschedule-slot",row["slot_starts_at"],"third-slot","third time",
+        datetime.now(timezone.utc)+timedelta(days=5),3,24)=="already_rescheduled"
+
+async def test_reschedule_is_rejected_inside_24_hour_window(repo):
+    old_start=datetime.now(timezone.utc)+timedelta(hours=23)
+    payload={"user_id":909,"request_id":str(uuid.uuid4()),"service":"shop_with_me","device_type":"laptop","area":"Bole",
+        "slot_id":"late-reschedule-slot","slot_label":"old time","slot_starts_at":old_start,"phone":"+251911111123","price":1200}
+    booking_id,_=await repo.create_booking(payload)
+    result=await repo.reschedule_booking(booking_id,909,"late-reschedule-slot",old_start,"later-slot","new time",
+        datetime.now(timezone.utc)+timedelta(days=3),3,24)
+    assert result=="too_late"
+    assert (await repo.get_booking(booking_id))["slot_id"]=="late-reschedule-slot"
+
+async def test_schema_upgrade_preserves_existing_bookings_and_payments():
+    dsn=os.getenv("DATABASE_TEST_URL")
+    if not dsn: pytest.skip("Set DATABASE_TEST_URL to run PostgreSQL integration tests")
+    schema="upgrade_"+uuid.uuid4().hex
+    admin=await asyncpg.connect(dsn)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    pool=await asyncpg.create_pool(dsn,server_settings={"search_path":schema})
+    try:
+        async with pool.acquire() as conn:
+            await conn.execute("""CREATE TABLE users(telegram_id BIGINT PRIMARY KEY,language TEXT NOT NULL DEFAULT 'en',display_name TEXT,updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+                CREATE TABLE bookings(id BIGSERIAL PRIMARY KEY,request_id UUID,user_id BIGINT REFERENCES users(telegram_id),service TEXT,device_type TEXT,device_plan TEXT NOT NULL DEFAULT 'single',area TEXT,slot_id TEXT,slot_label TEXT,phone TEXT,price INTEGER,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','assigned','done','cancelled','no_show')),assigned_user_id BIGINT,assigned_name TEXT,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+                CREATE TABLE payments(id BIGSERIAL PRIMARY KEY,booking_id BIGINT REFERENCES bookings(id),payment_type TEXT,amount INTEGER,method TEXT,reference TEXT,status TEXT NOT NULL DEFAULT 'verified',worker_id BIGINT,paid_at TIMESTAMPTZ,created_at TIMESTAMPTZ NOT NULL DEFAULT now(),processed_at TIMESTAMPTZ);
+                INSERT INTO users(telegram_id,display_name) VALUES(9901,'Existing client');
+                INSERT INTO bookings(user_id,service,device_type,area,slot_id,slot_label,phone,price,status) VALUES(9901,'check_device','phone','Bole','old-am','old time','+251911111199',500,'pending') RETURNING id""")
+            booking_id=await conn.fetchval("SELECT id FROM bookings WHERE user_id=9901")
+            await conn.execute("INSERT INTO payments(booking_id,payment_type,amount,method,reference,status,worker_id,paid_at) VALUES($1,'deposit',100,'telebirr','OLD-REF','verified',811,now())",booking_id)
+            await conn.execute(__import__('pathlib').Path('app/schema.sql').read_text())
+            booking=await conn.fetchrow("SELECT * FROM bookings WHERE id=$1",booking_id)
+            payment=await conn.fetchrow("SELECT * FROM payments WHERE booking_id=$1",booking_id)
+            assert booking["status"]=="pending" and booking["price"]==500 and booking["device_plan"]=="single"
+            assert booking["deposit_required"]==0 and booking["rescheduled"] is False
+            assert payment["reference"]=="OLD-REF" and payment["amount"]==100 and payment["refund_status"]=="none"
+    finally:
+        await pool.close()
+        await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()
 
 async def test_ask_us_limit_is_three_messages_in_ten_minutes(repo):
     await repo.save_user(703)

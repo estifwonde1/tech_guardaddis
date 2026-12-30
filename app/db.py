@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Any, Literal
+from datetime import datetime, timedelta
 from uuid import UUID
 import asyncpg
 
@@ -9,7 +10,7 @@ class Repository:
     @classmethod
     async def connect(cls, database_url: str) -> "Repository":
         # Render may provide the legacy ``postgres://`` spelling; asyncpg expects
-        # ``postgresql://``. Keep URL options such as sslmode intact.
+        # ``postgresql://``. Keep all other URL options, including sslmode, intact.
         if database_url.startswith("postgres://"):
             database_url = "postgresql://" + database_url[len("postgres://"):]
         pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10)
@@ -32,15 +33,18 @@ class Repository:
         if not slot_ids: return set()
         async with self.pool.acquire() as c:
             rows = await c.fetch("""SELECT slot_id FROM bookings
-                WHERE slot_id=ANY($1::text[]) AND status IN ('pending','assigned')
+                WHERE slot_id=ANY($1::text[]) AND
+                  (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))
                 GROUP BY slot_id HAVING COUNT(*) >= $2""", slot_ids, capacity)
         return set(slot_ids) - {r["slot_id"] for r in rows}
 
     async def active_booking_count(self, user_id: int) -> int:
         async with self.pool.acquire() as c:
-            return await c.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND status IN ('pending','assigned')", user_id)
+            return await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND
+                (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", user_id)
 
-    async def create_booking(self, data: dict[str, Any], capacity: int = 1, active_limit: int = 2) -> tuple[int, bool] | Literal["active_limit"] | None:
+    async def create_booking(self, data: dict[str, Any], capacity: int = 1, active_limit: int = 2,
+                             deposit_amount: int = 0, deposit_hold_minutes: int = 60) -> tuple[int, bool] | Literal["active_limit","same_client_slot"] | None:
         request_id = UUID(data["request_id"])
         async with self.pool.acquire() as c:
             async with c.transaction():
@@ -50,16 +54,23 @@ class Repository:
                 if existing is not None: return existing, False
                 await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
                 same_slot = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
-                    WHERE user_id=$1 AND slot_id=$2 AND status IN ('pending','assigned'))""", data["user_id"], data["slot_id"])
+                    WHERE user_id=$1 AND slot_id=$2 AND
+                      (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now())))""", data["user_id"], data["slot_id"])
                 if same_slot: return "same_client_slot"
-                active = await c.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND status IN ('pending','assigned')", data["user_id"])
+                active = await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND
+                    (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", data["user_id"])
                 if active >= active_limit: return "active_limit"
                 count = await c.fetchval("""SELECT COUNT(*) FROM bookings
-                    WHERE slot_id=$1 AND status IN ('pending','assigned')""", data["slot_id"])
+                    WHERE slot_id=$1 AND
+                      (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", data["slot_id"])
                 if count >= capacity: return None
-                row = await c.fetchrow("""INSERT INTO bookings(request_id,user_id,service,device_type,area,slot_id,slot_label,phone,price)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id""",
-                    request_id, data["user_id"], data["service"], data["device_type"], data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"])
+                status="awaiting_deposit" if deposit_amount>0 else "pending"
+                deadline=deposit_hold_minutes if deposit_amount>0 else None
+                row = await c.fetchrow("""INSERT INTO bookings(request_id,user_id,service,device_type,device_plan,area,slot_id,slot_label,phone,price,
+                    status,deposit_required,deposit_deadline,slot_starts_at)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+                      CASE WHEN $13::int IS NULL THEN NULL ELSE now()+make_interval(mins=>$13) END,$14) RETURNING id""",
+                    request_id, data["user_id"], data["service"], data["device_type"], data.get("device_plan","single"), data["area"], data["slot_id"], data["slot_label"], data["phone"], data["price"],status,deposit_amount,deadline,data.get("slot_starts_at"))
                 return row["id"], True
 
     async def consume_ask_quota(self, user_id: int, limit: int = 3, window_seconds: int = 600) -> bool:
@@ -79,12 +90,16 @@ class Repository:
             return await c.fetch("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10", user_id)
 
     async def get_booking(self, booking_id: int):
-        async with self.pool.acquire() as c: return await c.fetchrow("SELECT * FROM bookings WHERE id=$1", booking_id)
+        async with self.pool.acquire() as c: return await c.fetchrow("SELECT b.*,u.display_name FROM bookings b LEFT JOIN users u ON u.telegram_id=b.user_id WHERE b.id=$1", booking_id)
 
     async def cancel_booking(self, booking_id: int, user_id: int) -> bool:
         async with self.pool.acquire() as c:
-            result = await c.execute("UPDATE bookings SET status='cancelled',updated_at=now() WHERE id=$1 AND user_id=$2 AND status IN ('pending','assigned')", booking_id, user_id)
-            return result.endswith("1")
+            async with c.transaction():
+                row=await c.fetchrow("""UPDATE bookings SET status='cancelled',deposit_deadline=NULL,updated_at=now()
+                    WHERE id=$1 AND user_id=$2 AND status IN ('awaiting_deposit','awaiting_verification','pending','assigned') RETURNING id""",booking_id,user_id)
+                if row:
+                    await c.execute("UPDATE payments SET status='rejected',processed_at=now() WHERE booking_id=$1 AND status='pending'",booking_id)
+            return row is not None
 
     async def claim(self, booking_id: int, user_id: int, name: str) -> bool:
         async with self.pool.acquire() as c:
@@ -101,9 +116,138 @@ class Repository:
 
     async def update_status(self, booking_id: int, actor_id: int, status: str) -> bool:
         async with self.pool.acquire() as c:
-            row = await c.fetchrow("""UPDATE bookings SET status=$3,updated_at=now() WHERE id=$1 AND assigned_user_id=$2
-            AND status='assigned' AND $3 IN ('done','cancelled','no_show') RETURNING id""", booking_id, actor_id, status)
-            return row is not None
+            async with c.transaction():
+                row = await c.fetchrow("""UPDATE bookings SET status=$3,deposit_deadline=NULL,updated_at=now() WHERE id=$1 AND assigned_user_id=$2
+                    AND status='assigned' AND $3 IN ('done','cancelled','no_show')
+                    AND ($3 <> 'done' OR (SELECT COALESCE(SUM(amount),0) FROM payments WHERE booking_id=$1 AND status='verified') >= price)
+                    RETURNING id""", booking_id, actor_id, status)
+                if row and status=="cancelled":
+                    await c.execute("UPDATE payments SET refund_status='due' WHERE booking_id=$1 AND status='verified' AND refund_status='none'",booking_id)
+                return row is not None
+
+    async def submit_deposit(self, booking_id: int, user_id: int, method: str, reference: str) -> int | str:
+        if method not in {"telebirr","bank"}: return "invalid_method"
+        reference=reference.strip()
+        if not reference or len(reference)>128: return "reference_required"
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                booking=await c.fetchrow("SELECT id,user_id,status,deposit_required,deposit_deadline,now() AS db_now FROM bookings WHERE id=$1 FOR UPDATE",booking_id)
+                if not booking or booking["user_id"]!=user_id: return "not_allowed"
+                if booking["status"]!="awaiting_deposit" or not booking["deposit_deadline"] or booking["deposit_deadline"]<=booking["db_now"]: return "expired"
+                row=await c.fetchrow("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,status)
+                    VALUES($1,'deposit',$2,$3,$4,'pending') ON CONFLICT DO NOTHING RETURNING id""",
+                    booking_id,booking["deposit_required"],method,reference)
+                if row is None: return "reference_used"
+                await c.execute("UPDATE bookings SET status='awaiting_verification',updated_at=now() WHERE id=$1",booking_id)
+                return row["id"]
+
+    async def deposit_waiting(self, booking_id: int, user_id: int) -> int | None:
+        async with self.pool.acquire() as c:
+            row=await c.fetchrow("""SELECT deposit_required FROM bookings WHERE id=$1 AND user_id=$2 AND status='awaiting_deposit'
+                AND deposit_deadline>now()""",booking_id,user_id)
+        return row["deposit_required"] if row else None
+
+    async def decide_deposit(self, payment_id: int, worker_id: int, accepted: bool, hold_minutes: int = 60) -> tuple[int,int] | str:
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                row=await c.fetchrow("""SELECT p.booking_id,p.status,b.user_id,b.status AS booking_status
+                    FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE p.id=$1 FOR UPDATE OF p,b""",payment_id)
+                if not row or row["status"]!="pending" or row["booking_status"]!="awaiting_verification": return "not_pending"
+                if accepted:
+                    await c.execute("UPDATE payments SET status='verified',worker_id=$2,paid_at=now(),processed_at=now() WHERE id=$1",payment_id,worker_id)
+                    await c.execute("UPDATE bookings SET status='pending',deposit_deadline=NULL,updated_at=now() WHERE id=$1",row["booking_id"])
+                else:
+                    await c.execute("UPDATE payments SET status='rejected',worker_id=$2,processed_at=now() WHERE id=$1",payment_id,worker_id)
+                    await c.execute("UPDATE bookings SET status='awaiting_deposit',deposit_deadline=now()+make_interval(mins=>$2),updated_at=now() WHERE id=$1",row["booking_id"],hold_minutes)
+                return row["user_id"],row["booking_id"]
+
+    async def expire_unpaid_bookings(self) -> list[asyncpg.Record]:
+        async with self.pool.acquire() as c:
+            return await c.fetch("""UPDATE bookings SET status='cancelled',deposit_deadline=NULL,updated_at=now()
+                WHERE status='awaiting_deposit' AND deposit_deadline<=now() RETURNING id,user_id""")
+
+    async def refund_amount_due(self, booking_id: int) -> int:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("SELECT COALESCE(SUM(amount),0) FROM payments WHERE booking_id=$1 AND refund_status='due'",booking_id)
+
+    async def mark_refunded(self, booking_id: int, worker_id: int) -> int:
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                status=await c.fetchval("SELECT status FROM bookings WHERE id=$1 FOR UPDATE",booking_id)
+                if status!="cancelled": return 0
+                rows=await c.fetch("""UPDATE payments SET refund_status='refunded',refunded_by=$2,refunded_at=now()
+                    WHERE booking_id=$1 AND refund_status='due' RETURNING amount""",booking_id,worker_id)
+                return sum(row["amount"] for row in rows)
+
+    async def can_reschedule(self, booking_id: int, user_id: int, fallback_start: datetime, minimum_hours: int) -> bool:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings WHERE id=$1 AND user_id=$2
+                AND status IN ('pending','assigned') AND rescheduled=false
+                AND COALESCE(slot_starts_at,$3::timestamptz)>=now()+make_interval(hours=>$4))""",
+                booking_id,user_id,fallback_start,minimum_hours)
+
+    async def reschedule_booking(self, booking_id: int, user_id: int, old_slot_id: str, old_start: datetime,
+                                 target_slot_id: str, target_label: str, target_start: datetime,
+                                 capacity: int, minimum_hours: int) -> str:
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                for slot_id in sorted({old_slot_id,target_slot_id}):
+                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",slot_id)
+                booking=await c.fetchrow("SELECT *,now() AS db_now FROM bookings WHERE id=$1 AND user_id=$2 FOR UPDATE",booking_id,user_id)
+                if not booking or booking["slot_id"]!=old_slot_id or booking["status"] not in {"pending","assigned"}: return "not_allowed"
+                if booking["rescheduled"]: return "already_rescheduled"
+                start=booking["slot_starts_at"] or old_start
+                if start < booking["db_now"]+timedelta(hours=minimum_hours): return "too_late"
+                if target_start<=booking["db_now"]: return "invalid_target"
+                if target_slot_id==old_slot_id: return "same_slot"
+                same_client=await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings WHERE user_id=$1 AND slot_id=$2 AND id<>$3
+                    AND (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now())) )""",
+                    user_id,target_slot_id,booking_id)
+                if same_client: return "same_client_slot"
+                count=await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE slot_id=$1 AND
+                    (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""",target_slot_id)
+                if count>=capacity: return "slot_taken"
+                await c.execute("""UPDATE bookings SET slot_id=$2,slot_label=$3,slot_starts_at=$4,status='pending',
+                    assigned_user_id=NULL,assigned_name=NULL,rescheduled=true,updated_at=now() WHERE id=$1""",
+                    booking_id,target_slot_id,target_label,target_start)
+                return "moved"
+
+    async def balance_due_for_worker(self, booking_id: int, worker_id: int) -> int | None:
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("""SELECT b.price,b.status,b.assigned_user_id,
+                COALESCE((SELECT SUM(amount) FROM payments p WHERE p.booking_id=b.id AND p.status='verified'),0) AS paid
+                FROM bookings b WHERE b.id=$1""", booking_id)
+        if not row or row["status"]!="assigned" or row["assigned_user_id"]!=worker_id: return None
+        return max(0,row["price"]-row["paid"])
+
+    async def record_balance_payment(self, booking_id: int, worker_id: int, method: str, reference: str | None) -> tuple[int,int] | str:
+        if method not in {"telebirr","bank","cash"}: return "invalid_method"
+        reference=(reference or "").strip() or None
+        if method!="cash" and not reference: return "reference_required"
+        if method=="cash": reference=None
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                booking=await c.fetchrow("SELECT id,price,status,assigned_user_id FROM bookings WHERE id=$1 FOR UPDATE",booking_id)
+                if not booking or booking["status"]!="assigned" or booking["assigned_user_id"]!=worker_id: return "unauthorized"
+                paid=await c.fetchval("SELECT COALESCE(SUM(amount),0) FROM payments WHERE booking_id=$1 AND status='verified'",booking_id)
+                due=max(0,booking["price"]-paid)
+                if due==0: return "already_paid"
+                row=await c.fetchrow("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,status,worker_id,paid_at,processed_at)
+                    VALUES($1,'balance',$2,$3,$4,'verified',$5,now(),now()) ON CONFLICT DO NOTHING RETURNING id""",
+                    booking_id,due,method,reference,worker_id)
+                if row is None: return "reference_used"
+                return row["id"],due
+
+    async def payment_for_client(self, payment_id: int, user_id: int):
+        async with self.pool.acquire() as c:
+            return await c.fetchrow("""SELECT p.*,b.user_id FROM payments p JOIN bookings b ON b.id=p.booking_id
+                WHERE p.id=$1 AND b.user_id=$2""",payment_id,user_id)
+
+    async def payment_totals(self):
+        async with self.pool.acquire() as c:
+            return await c.fetch("""SELECT worker_id,method,payment_type,SUM(amount)::int AS amount,COUNT(*)::int AS count
+                FROM payments WHERE status='verified' AND paid_at >= now()-interval '7 days'
+                GROUP BY worker_id,method,payment_type ORDER BY worker_id,method,payment_type""")
 
     async def add_support_message(self, team_message_id: int, user_id: int, user_message_id: int) -> None:
         async with self.pool.acquire() as c:

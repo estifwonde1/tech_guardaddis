@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,11 @@ class Slot:
 @dataclass(frozen=True)
 class Settings:
     prices: dict[str, int]
+    deposit_amounts: dict[str, int]
+    deposit_hold_minutes: int
+    reschedule_min_hours: int
+    device_plan_hours: dict[str, int]
+    payment_accounts: dict[str, str]
     areas: list[str]
     time_slots: list[SlotTemplate]
     capacity_per_slot: int
@@ -33,17 +38,30 @@ class Settings:
         if days_ahead < 7:
             raise ValueError("booking_days_ahead must be at least 7")
         prices={str(k): int(v) for k, v in raw["prices"].items()}
+        deposit_amounts={str(k): int(v) for k, v in raw.get("deposit_amounts", {}).items()}
+        deposit_hold_minutes=int(raw.get("deposit_hold_minutes",60))
+        reschedule_min_hours=int(raw.get("reschedule_min_hours",24))
+        device_plan_hours={str(k): int(v) for k,v in raw.get("device_plan_hours",{"single":1,"package":2}).items()}
+        payment_accounts={str(k): str(v) for k,v in raw.get("payment_accounts",{}).items()}
         areas=[str(a).strip() for a in raw["areas"]]
         time_slots=[SlotTemplate(**slot) for slot in raw["time_slots"]]
-        if not {"check_device","shop_with_me"}.issubset(prices) or any(price < 0 for price in prices.values()):
-            raise ValueError("prices must include non-negative check_device and shop_with_me values")
+        if not {"check_device_single","check_device_package","shop_with_me"}.issubset(prices) or any(price < 0 for price in prices.values()):
+            raise ValueError("prices must include non-negative check_device_single, check_device_package, and shop_with_me values")
+        if not {"single","package","shop_with_me"}.issubset(deposit_amounts) or any(amount < 0 for amount in deposit_amounts.values()):
+            raise ValueError("deposit_amounts must include non-negative single, package, and shop_with_me values")
+        if deposit_hold_minutes<1 or reschedule_min_hours<1:
+            raise ValueError("deposit and reschedule times must be positive")
+        if not {"single","package"}.issubset(device_plan_hours) or any(hours<1 for hours in device_plan_hours.values()):
+            raise ValueError("device_plan_hours must include positive single and package durations")
+        if not {"telebirr_name","telebirr_number","bank_name","bank_account","bank_account_name"}.issubset(payment_accounts):
+            raise ValueError("payment_accounts must include Telebirr and bank account details")
         if not areas or any(not area for area in areas):
             raise ValueError("areas must contain at least one non-empty area")
         if not time_slots or len({slot.id for slot in time_slots}) != len(time_slots):
             raise ValueError("time_slots must contain unique IDs")
         if any(not slot.id or not slot.time for slot in time_slots):
             raise ValueError("each time slot needs a non-empty id and time")
-        return cls(prices,areas,time_slots,capacity,days_ahead)
+        return cls(prices,deposit_amounts,deposit_hold_minutes,reschedule_min_hours,device_plan_hours,payment_accounts,areas,time_slots,capacity,days_ahead)
 
     def upcoming_slots(self, today: date | None = None) -> list[Slot]:
         start = today or datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()
@@ -53,3 +71,9 @@ class Settings:
             for slot in self.time_slots:
                 result.append(Slot(id=f"{day.isoformat()}-{slot.id}",date=day.isoformat(),time=slot.time))
         return result
+
+    def slot_starts_at(self, slot: Slot) -> datetime:
+        template_id=slot.id[11:]
+        template=next(item for item in self.time_slots if item.id==template_id)
+        start_text=template.time.split("–",1)[0].split("-",1)[0].strip()
+        return datetime.combine(date.fromisoformat(slot.date),time.fromisoformat(start_text),ZoneInfo("Africa/Addis_Ababa"))

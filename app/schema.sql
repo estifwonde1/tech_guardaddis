@@ -5,14 +5,23 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS bookings (
   id BIGSERIAL PRIMARY KEY, request_id UUID, user_id BIGINT NOT NULL REFERENCES users(telegram_id),
   service TEXT NOT NULL CHECK (service IN ('check_device','shop_with_me')),
-  device_type TEXT NOT NULL CHECK (device_type IN ('phone','laptop','tablet')),
+  device_type TEXT NOT NULL CHECK (device_type IN ('phone','laptop','tablet')), device_plan TEXT NOT NULL DEFAULT 'single' CHECK (device_plan IN ('single','package')),
   area TEXT NOT NULL, slot_id TEXT NOT NULL, slot_label TEXT NOT NULL, phone TEXT NOT NULL,
   price INTEGER NOT NULL CHECK (price >= 0),
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','assigned','done','cancelled','no_show')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('awaiting_deposit','awaiting_verification','pending','assigned','done','cancelled','no_show')),
+  deposit_required INTEGER NOT NULL DEFAULT 0 CHECK (deposit_required >= 0), deposit_deadline TIMESTAMPTZ,
+  slot_starts_at TIMESTAMPTZ, rescheduled BOOLEAN NOT NULL DEFAULT false,
   assigned_user_id BIGINT, assigned_name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS request_id UUID;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS device_plan TEXT NOT NULL DEFAULT 'single' CHECK (device_plan IN ('single','package'));
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS deposit_required INTEGER NOT NULL DEFAULT 0 CHECK (deposit_required >= 0);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS deposit_deadline TIMESTAMPTZ;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS slot_starts_at TIMESTAMPTZ;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rescheduled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('awaiting_deposit','awaiting_verification','pending','assigned','done','cancelled','no_show'));
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_user_request_uq ON bookings(user_id,request_id) WHERE request_id IS NOT NULL;
 ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_slot_id_key;
 DROP INDEX IF EXISTS bookings_slot_active_uq;
@@ -32,3 +41,24 @@ CREATE TABLE IF NOT EXISTS ask_us_limits (
   window_started TIMESTAMPTZ NOT NULL,
   count INTEGER NOT NULL CHECK (count >= 1)
 );
+CREATE TABLE IF NOT EXISTS payments (
+  id BIGSERIAL PRIMARY KEY,
+  booking_id BIGINT NOT NULL REFERENCES bookings(id),
+  payment_type TEXT NOT NULL CHECK (payment_type IN ('deposit','balance')),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  method TEXT NOT NULL CHECK (method IN ('telebirr','bank','cash')),
+  reference TEXT,
+  status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('pending','verified','rejected')),
+  refund_status TEXT NOT NULL DEFAULT 'none' CHECK (refund_status IN ('none','due','refunded')),
+  refunded_by BIGINT, refunded_at TIMESTAMPTZ,
+  worker_id BIGINT,
+  paid_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  processed_at TIMESTAMPTZ
+);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS refund_status TEXT NOT NULL DEFAULT 'none' CHECK (refund_status IN ('none','due','refunded'));
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_by BIGINT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS payments_reference_unique ON payments(lower(reference)) WHERE reference IS NOT NULL;
+CREATE INDEX IF NOT EXISTS payments_booking_type_status_idx ON payments(booking_id,payment_type,status);
+CREATE INDEX IF NOT EXISTS payments_paid_at_idx ON payments(paid_at) WHERE status='verified';

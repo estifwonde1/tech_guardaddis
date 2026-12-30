@@ -1,8 +1,26 @@
 {
   "prices": {
-    "check_device": 500,
-    "shop_with_me": 1200,
-    "extra_device": 300
+    "check_device_single": 500,
+    "check_device_package": 900,
+    "shop_with_me": 1200
+  },
+  "deposit_amounts": {
+    "single": 100,
+    "package": 150,
+    "shop_with_me": 150
+  },
+  "deposit_hold_minutes": 60,
+  "reschedule_min_hours": 24,
+  "device_plan_hours": {
+    "single": 1,
+    "package": 2
+  },
+  "payment_accounts": {
+    "telebirr_name": "TEST - DO NOT PAY",
+    "telebirr_number": "0900000000",
+    "bank_name": "TEST BANK",
+    "bank_account": "0000000000",
+    "bank_account_name": "TEST - DO NOT PAY"
   },
   "capacity_per_slot": 3,
   "booking_days_ahead": 28,
