@@ -5,7 +5,8 @@ import pytest
 
 from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, is_team_worker,
-                          normalize_phone, stale_callback, stale_message)
+                          language_command, language_kb, language_menu_button, menu_kb,
+                          nav_kb, normalize_phone, set_language, stale_callback, stale_message)
 from app.i18n import tr
 
 
@@ -47,6 +48,47 @@ def test_team_action_requires_configured_group_and_worker_id():
     assert not is_team_worker(-1001, -1001, 57, {55, 56})
     assert not is_team_worker(-1002, -1001, 55, {55, 56})
     assert not is_team_worker(-1001, None, 55, {55, 56})
+
+
+def keyboard_labels(keyboard):
+    return [button.text for row in keyboard.keyboard for button in row]
+
+
+def test_main_menu_has_same_language_button_and_cancel_is_bilingual():
+    language_label="🌐 Language / ቋንቋ"
+    assert tr("en","language_button")==tr("am","language_button")==language_label
+    for language in ("en","am"):
+        assert language_label in keyboard_labels(menu_kb(language))
+        assert tr(language,"cancel")=="✖️ Cancel / ሰርዝ"
+        assert language_label not in [button.text for row in nav_kb(language).inline_keyboard for button in row]
+
+
+@pytest.mark.asyncio
+async def test_language_menu_button_shows_language_choices():
+    message=SimpleNamespace(from_user=SimpleNamespace(id=707),answer=AsyncMock())
+    repo=SimpleNamespace(language=AsyncMock(return_value="am"))
+    await language_menu_button(message,repo)
+    message.answer.assert_awaited_once_with(tr("am","choose_language"),reply_markup=language_kb())
+
+
+@pytest.mark.asyncio
+async def test_language_choice_saves_and_redraws_menu():
+    message=SimpleNamespace(answer=AsyncMock())
+    call=SimpleNamespace(data="lang:am",from_user=SimpleNamespace(id=708,full_name="Test User"),
+                         message=message,answer=AsyncMock())
+    repo=SimpleNamespace(save_user=AsyncMock())
+    await set_language(call,repo)
+    repo.save_user.assert_awaited_once_with(708,"am",name="Test User")
+    call.answer.assert_awaited_once()
+    message.answer.assert_awaited_once_with(tr("am","menu_title"),reply_markup=menu_kb("am"))
+
+
+@pytest.mark.asyncio
+async def test_language_command_still_shows_language_choices():
+    message=SimpleNamespace(from_user=SimpleNamespace(id=709),answer=AsyncMock())
+    repo=SimpleNamespace(language=AsyncMock(return_value="en"))
+    await language_command(message,repo)
+    message.answer.assert_awaited_once_with(tr("en","choose_language"),reply_markup=language_kb())
 
 
 @pytest.mark.asyncio

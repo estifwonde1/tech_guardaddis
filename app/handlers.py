@@ -79,6 +79,7 @@ def menu_kb(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text=tr(lang,"menu_check_device")), KeyboardButton(text=tr(lang,"menu_shop_with_me"))],
         [KeyboardButton(text=tr(lang,"ask_us")), KeyboardButton(text=tr(lang,"my_booking"))],
+        [KeyboardButton(text=tr(lang,"language_button"))],
     ], resize_keyboard=True)
 def assigned_actions_kb(booking_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -153,6 +154,10 @@ async def chat_id_command(message: Message, repo: Repository):
 
 @router.message(Command("language"))
 async def language_command(message: Message, repo: Repository):
+    await message.answer(tr(await lang_for(message.from_user.id,repo),"choose_language"),reply_markup=language_kb())
+
+@router.message(F.text==tr("en","language_button"))
+async def language_menu_button(message: Message, repo: Repository):
     await message.answer(tr(await lang_for(message.from_user.id,repo),"choose_language"),reply_markup=language_kb())
 
 @router.callback_query(F.data.startswith("lang:"))
@@ -327,8 +332,9 @@ async def contact_phone(message: Message,state: FSMContext,repo: Repository,sett
     await phone_step(message,state,repo,settings,message.contact.phone_number)
 @router.message(BookingFlow.phone,F.text)
 async def typed_phone(message: Message,state: FSMContext,repo: Repository,settings: Settings):
-    if message.text in ("Back","ተመለስ"): return await back_from_text(message,state,repo,settings)
-    if message.text in ("Cancel","ሰርዝ"): return await cancel_flow(message,state,repo)
+    lang=await lang_for(message.from_user.id,repo)
+    if message.text in {tr("en","back"),tr("am","back"),"Back","ተመለስ"}: return await back_from_text(message,state,repo,settings)
+    if message.text in {tr("en","cancel"),tr("am","cancel"),"Cancel","ሰርዝ"}: return await cancel_flow(message,state,repo)
     await phone_step(message,state,repo,settings,message.text.strip())
 
 @router.callback_query(F.data=="booking:confirm",BookingFlow.summary)
@@ -711,7 +717,7 @@ async def ask_start(message: Message,state: FSMContext,repo: Repository):
 @router.message(QuestionFlow.question,F.text)
 async def forward_question(message: Message,state: FSMContext,repo: Repository,team_id: int | None):
     lang=await lang_for(message.from_user.id,repo)
-    if message.text in ("Cancel","ሰርዝ"): return await cancel_flow(message,state,repo)
+    if message.text in {tr("en","cancel"),tr("am","cancel"),"Cancel","ሰርዝ"}: return await cancel_flow(message,state,repo)
     if not await repo.consume_ask_quota(message.from_user.id):
         await state.clear()
         return await message.answer(tr(lang,"ask_limit"),reply_markup=menu_kb(lang))

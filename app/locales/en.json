@@ -1,5 +1,6 @@
 {
   "choose_language": "Choose your language / ቋንቋ ይምረጡ",
+  "language_button": "🌐 Language / ቋንቋ",
   "language_saved": "Language saved.",
   "menu_title": "Hey! Welcome to TechGuard Addis. 👋\n\nYour tech, verified. We work strictly for you—never the seller.\n\nHow can we help today?",
   "check_device": "Check a device",
@@ -33,7 +34,7 @@
   "check_terms": "Option: {plan}\nOne shop only. Time limit: {duration}. The balance is due before the check.",
   "slot_taken": "That time was just booked. Please choose another time.",
   "back": "Back",
-  "cancel": "Cancel",
+  "cancel": "✖️ Cancel / ሰርዝ",
   "cancelled": "Cancelled.",
   "booking_none": "You have no booking.",
   "booking_status": "Booking #{id}\nStatus: {status}\nService: {service}\nDevice: {device}\n{option_line}{refund_line}Area: {area}\nTime: {slot}\nPrice: {price} ETB",

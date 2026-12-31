@@ -1,5 +1,6 @@
 {
   "choose_language": "ቋንቋ ይምረጡ / Choose your language",
+  "language_button": "🌐 Language / ቋንቋ",
   "language_saved": "ቋንቋው ተቀምጧል።",
   "menu_title": "ወደ TechGuard Addis እንኳን በደህና መጡ። 👋\n\nየእርስዎን ተክኖሎጂያን ተረጋግጠዋል። እኛ በእርስዎ ስም ብቻ ነን—ምንም ሰላም።\n\nእንደትፈልጋሉ?",
   "check_device": "የመሣሪያ ምርመራ",
@@ -33,7 +34,7 @@
   "check_terms": "አማራጭ፦ {plan}\nአንድ ሱቅ ብቻ። የጊዜ ገደብ፦ {duration}። ቀሪው ክፍያ ምርመራው ከመጀመሩ በፊት ይከፈላል።",
   "slot_taken": "ያ ሰዓት አሁን ተይዟል። እባክዎ ሌላ ሰዓት ይምረጡ።",
   "back": "ተመለስ",
-  "cancel": "ሰርዝ",
+  "cancel": "✖️ Cancel / ሰርዝ",
   "cancelled": "ተሰርዟል።",
   "booking_none": "ምንም ቀጠሮ የለዎትም።",
   "booking_status": "ቀጠሮ #{id}\nሁኔታ፦ {status}\nአገልግሎት፦ {service}\nመሣሪያ፦ {device}\n{option_line}{refund_line}አካባቢ፦ {area}\nሰዓት፦ {slot}\nዋጋ፦ {price} ብር",
