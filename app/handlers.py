@@ -47,9 +47,28 @@ async def lang_for(user_id: int, repo: Repository) -> str: return await repo.lan
 def ordinal_day(day: int) -> str:
     suffix="th" if 10 <= day % 100 <= 20 else {1:"st",2:"nd",3:"rd"}.get(day % 10,"th")
     return f"{day}{suffix}"
+
+def ethiopian_calendar_date(gregorian_day: date) -> tuple[int, int, int]:
+    """Return the Ethiopian year, month, and day for a Gregorian date."""
+    a=(14-gregorian_day.month)//12
+    year=gregorian_day.year+4800-a
+    month=gregorian_day.month+12*a-3
+    jdn=gregorian_day.day+(153*month+2)//5+365*year+year//4-year//100+year//400-32045
+
+    days=jdn-1723856
+    cycle_day=days%1461
+    day_of_year=cycle_day%365+365*(cycle_day//1460)
+    ethiopian_year=4*(days//1461)+cycle_day//365-cycle_day//1460
+    ethiopian_month, month_day=divmod(day_of_year,30)
+    return ethiopian_year, ethiopian_month+1, month_day+1
+
 def format_date(date_value: str, lang: str) -> str:
     day=date.fromisoformat(date_value)
-    return tr(lang,"date_format",weekday=tr(lang,"weekday_"+day.strftime("%A").lower()),month=tr(lang,"month_"+day.strftime("%B").lower()),day=day.day,day_ordinal=ordinal_day(day.day),year=day.year)
+    weekday=tr(lang,"weekday_"+day.strftime("%A").lower())
+    if lang=="am":
+        year,month,month_day=ethiopian_calendar_date(day)
+        return tr(lang,"date_format",weekday=weekday,month=tr(lang,f"ethiopian_month_{month}"),day=month_day,day_ordinal=ordinal_day(month_day),year=year)
+    return tr(lang,"date_format",weekday=weekday,month=tr(lang,"month_"+day.strftime("%B").lower()),day=day.day,day_ordinal=ordinal_day(day.day),year=day.year)
 def format_slot(slot, lang: str) -> str:
     return tr(lang,"slot_format",date=format_date(slot.date,lang),time=slot.time)
 def menu_kb(lang: str) -> ReplyKeyboardMarkup:
