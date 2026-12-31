@@ -448,10 +448,22 @@ async def back_cb(call: CallbackQuery,state: FSMContext,repo: Repository,setting
     elif current==BookingFlow.package.state:
         await state.set_state(BookingFlow.device)
         await call.message.edit_text(tr(lang,"choose_device"),reply_markup=options_kb(lang,[(d,d) for d in DEVICES]))
-    elif current in (BookingFlow.area.state,BookingFlow.other_area.state):
+    elif current==BookingFlow.area.state and data.get("service")=="check_device":
+        await state.set_state(BookingFlow.package)
+        rows=[[InlineKeyboardButton(text=tr(lang,"plan_single"),callback_data="plan:single")],
+              [InlineKeyboardButton(text=tr(lang,"plan_package"),callback_data="plan:package")],
+              [InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]]
+        await call.message.edit_text(tr(lang,"choose_plan"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    elif current==BookingFlow.area.state:
         await state.set_state(BookingFlow.device)
         hint=tr(lang,"service_check_hint" if data.get("service")=="check_device" else "service_shop_hint")
         await call.message.edit_text(hint+"\n"+tr(lang,"choose_device"),reply_markup=options_kb(lang,[(d,d) for d in DEVICES]))
+    elif current==BookingFlow.other_area.state:
+        await state.set_state(BookingFlow.area)
+        rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
+        rows.append([InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")])
+        rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+        await call.message.edit_text(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     elif current==BookingFlow.weekday.state:
         await state.set_state(BookingFlow.area)
         rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
