@@ -18,6 +18,10 @@ from .i18n import tr
 
 router = Router()
 
+def localized_labels(*keys: str, aliases: tuple[str, ...] = ()) -> list[str]:
+    labels=[tr(language,key) for language in ("en","am") for key in keys]
+    return list(dict.fromkeys([*labels,*aliases]))
+
 class BookingFlow(StatesGroup):
     device = State(); package = State(); area = State(); other_area = State(); weekday = State(); date = State(); slot = State(); phone = State(); summary = State()
 class QuestionFlow(StatesGroup): question = State()
@@ -157,7 +161,6 @@ async def set_language(call: CallbackQuery, repo: Repository):
     if lang not in {"en","am"}: return await call.answer()
     await repo.save_user(call.from_user.id,lang,name=clean_single_line(call.from_user.full_name))
     await call.answer()
-    await call.message.answer(tr(lang,"language_saved"))
     await call.message.answer(tr(lang,"menu_title"),reply_markup=menu_kb(lang))
 
 @router.message(Command("help"))
@@ -174,9 +177,9 @@ async def begin_device(message: Message, state: FSMContext, repo: Repository, se
     hint=tr(lang,"service_check_hint" if service=="check_device" else "service_shop_hint")
     await say_step(message,lang,hint+"\n"+tr(lang,"choose_device"),options_kb(lang,[(d,d) for d in DEVICES]))
 
-@router.message(F.text.in_(["Check a device I found","Check a device","ያገኘሁትን መሣሪያ ያስመርምሩ","መሣሪያ ማስመርመር"]))
+@router.message(F.text.in_(localized_labels("menu_check_device","check_device",aliases=("Check a device I found","ያገኘሁትን መሣሪያ ያስመርምሩ","መሣሪያ ማስመርመር"))))
 async def start_check(message: Message,state: FSMContext,repo: Repository): await begin_device(message,state,repo,"check_device")
-@router.message(F.text.in_(["Help me shop","Shop with me","በግዢ እርዱኝ","አብረውኝ ይግዙ"]))
+@router.message(F.text.in_(localized_labels("menu_shop_with_me","shop_with_me",aliases=("Help me shop","Shop with me","በግዢ እርዱኝ","አብረውኝ ይግዙ"))))
 async def start_shop(message: Message,state: FSMContext,repo: Repository): await begin_device(message,state,repo,"shop_with_me")
 
 @router.callback_query(F.data.startswith("pick:"),BookingFlow.device)
@@ -700,7 +703,7 @@ async def rating_comment(message: Message,state: FSMContext,repo: Repository):
     key="rating_thanks" if saved else "rating_not_allowed"
     await message.answer(tr(await lang_for(message.from_user.id,repo),key))
 
-@router.message(F.text.in_(["Ask us","ይጠይቁን"]))
+@router.message(F.text.in_(localized_labels("ask_us")))
 async def ask_start(message: Message,state: FSMContext,repo: Repository):
     await repo.save_user(message.from_user.id,name=clean_single_line(message.from_user.full_name))
     lang=await lang_for(message.from_user.id,repo); await state.set_state(QuestionFlow.question)
@@ -734,7 +737,7 @@ async def team_reply(message: Message,repo: Repository,team_id: int | None,worke
     if user_id:
         lang=await lang_for(user_id,repo); await message.bot.send_message(user_id,tr(lang,"team_reply",reply=message.text))
 
-@router.message(F.text.in_(["My booking","ቦታ ማስያዣዬ"]))
+@router.message(F.text.in_(localized_labels("my_booking")))
 async def my_booking(message: Message,repo: Repository,settings: Settings):
     lang=await lang_for(message.from_user.id,repo); rows=await repo.user_bookings(message.from_user.id)
     if not rows:return await message.answer(tr(lang,"booking_none"))
