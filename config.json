@@ -11,10 +11,6 @@
   },
   "deposit_hold_minutes": 60,
   "reschedule_min_hours": 24,
-  "device_plan_hours": {
-    "single": 1,
-    "package": 2
-  },
   "payment_accounts": {
     "telebirr_name": "TEST - DO NOT PAY",
     "telebirr_number": "0900000000",
@@ -31,7 +27,7 @@
     "CMC"
   ],
   "time_slots": [
-    {"id": "am", "time": "09:00–12:00"},
-    {"id": "pm", "time": "13:00–16:00"}
+    {"id": "am", "time": "09:00"},
+    {"id": "pm", "time": "13:00"}
   ]
 }

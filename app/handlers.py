@@ -73,8 +73,13 @@ def format_date(date_value: str, lang: str) -> str:
         year,month,month_day=ethiopian_calendar_date(day)
         return tr(lang,"date_format",weekday=weekday,month=tr(lang,f"ethiopian_month_{month}"),day=month_day,day_ordinal=ordinal_day(month_day),year=year)
     return tr(lang,"date_format",weekday=weekday,month=tr(lang,"month_"+day.strftime("%B").lower()),day=day.day,day_ordinal=ordinal_day(day.day),year=day.year)
+
+def format_local_time(time_value: str, lang: str) -> str:
+    twelve_hour=datetime.strptime(time_value,"%H:%M").strftime("%I:%M %p").lstrip("0")
+    return tr(lang,"local_time",time=twelve_hour)
+
 def format_slot(slot, lang: str) -> str:
-    return tr(lang,"slot_format",date=format_date(slot.date,lang),time=slot.time)
+    return tr(lang,"slot_format",date=format_date(slot.date,lang),time=format_local_time(slot.time,lang))
 def menu_kb(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text=tr(lang,"menu_check_device")), KeyboardButton(text=tr(lang,"menu_shop_with_me"))],
@@ -103,9 +108,7 @@ def booking_summary(lang: str, data: dict, settings: Settings) -> str:
     price=settings.prices[f"check_device_{plan}"] if data["service"]=="check_device" else settings.prices["shop_with_me"]
     text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=data["phone"],price=price)
     if data["service"]=="check_device":
-        hours=settings.device_plan_hours[plan]
-        duration=tr(lang,"duration_one_hour") if hours==1 else tr(lang,"duration_many_hours",hours=hours)
-        text += "\n" + tr(lang,"check_terms",plan=tr(lang,f"plan_{plan}"),duration=duration)
+        text += "\n" + tr(lang,"check_terms",plan=tr(lang,f"plan_{plan}"))
     deposit_key=plan if data["service"]=="check_device" else "shop_with_me"
     deposit=settings.deposit_amounts[deposit_key]
     text += "\n" + tr(lang,"deposit_terms",deposit=deposit,balance=max(0,price-deposit),hold_minutes=settings.deposit_hold_minutes,reschedule_hours=settings.reschedule_min_hours)
@@ -273,7 +276,7 @@ async def show_times(message: Message,state: FSMContext,repo: Repository,setting
         return
     await state.update_data(selected_date=date_value)
     await state.set_state(BookingFlow.slot)
-    rows=[[InlineKeyboardButton(text=s.time,callback_data=f"slot:{s.id}")] for s in choices]
+    rows=[[InlineKeyboardButton(text=format_local_time(s.time,lang),callback_data=f"slot:{s.id}")] for s in choices]
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"choose_time",date=format_date(date_value,lang)),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -505,7 +508,7 @@ async def show_reschedule_times(message: Message,state: FSMContext,repo: Reposit
     if not slots:
         await show_reschedule_dates(message,state,repo,settings,lang,int((await state.get_data()).get("reschedule_weekday",0)),edit); return
     await state.update_data(reschedule_date=date_value); await state.set_state(RescheduleFlow.slot)
-    rows=[[InlineKeyboardButton(text=slot.time,callback_data=f"rsslot:{slot.id}")] for slot in slots]
+    rows=[[InlineKeyboardButton(text=format_local_time(slot.time,lang),callback_data=f"rsslot:{slot.id}")] for slot in slots]
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="rsback:date"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"reschedule_choose_time",date=format_date(date_value,lang)),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))

@@ -146,17 +146,16 @@ async def test_new_booking_start_checks_active_booking_limit(language):
 
 
 @pytest.mark.parametrize("language", ["en", "am"])
-@pytest.mark.parametrize("plan,duration,price", [("single", "1", 500), ("package", "2", 900)])
-def test_check_device_summary_shows_plan_shop_limit_time_and_balance(language, plan, duration, price):
+@pytest.mark.parametrize("plan,price", [("single", 500), ("package", 900)])
+def test_check_device_summary_shows_plan_shop_and_balance(language, plan, price):
     settings = Settings.load("config.json")
     data = {"service": "check_device", "device_type": "phone", "area": "Bole",
             "device_plan": plan, "slot_label": "Friday, Jan 2", "phone": "+251912345678"}
     check_text = booking_summary(language, data, settings)
     assert tr(language, f"plan_{plan}") in check_text
-    duration_text=tr(language,"duration_one_hour") if duration=="1" else tr(language,"duration_many_hours",hours=duration)
-    assert duration_text in check_text
-    assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}"), duration=duration_text) in check_text
+    assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}")) in check_text
+    assert "time limit" not in check_text.lower()
     assert f"{price} ETB" in check_text if language == "en" else f"{price} ብር" in check_text
     assert "one shop only" in check_text.lower() if language == "en" else "አንድ ሱቅ ብቻ" in check_text
     shop_text = booking_summary(language, {**data, "service": "shop_with_me"}, settings)
-    assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}"), duration=duration_text) not in shop_text
+    assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}")) not in shop_text
