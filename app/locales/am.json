@@ -35,7 +35,7 @@
   "cancel": "✖️ Cancel / ሰርዝ",
   "cancelled": "ተሰርዟል።",
   "booking_none": "ምንም ቀጠሮ የለዎትም።",
-  "booking_status": "ቀጠሮ #{id}\nሁኔታ፦ {status}\nአገልግሎት፦ {service}\nመሣሪያ፦ {device}\n{option_line}{refund_line}አካባቢ፦ {area}\nሰዓት፦ {slot}\nዋጋ፦ {price} ብር",
+  "booking_status": "{active_marker}ቀጠሮ #{id}\nሁኔታ፦ {status}\nአገልግሎት፦ {service}\nመሣሪያ፦ {device}\n{option_line}{refund_line}አካባቢ፦ {area}\nሰዓት፦ {slot}\nዋጋ፦ {price} ብር",
   "booking_option_line": "አማራጭ፦ {option}",
   "cancel_booking": "ቀጠሮውን ሰርዝ",
   "booking_cancelled": "ቀጠሮዎ ተሰርዟል።",

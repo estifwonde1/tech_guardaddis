@@ -754,7 +754,8 @@ async def my_booking(message: Message,repo: Repository,settings: Settings):
     for row in rows:
         option_line=tr(lang,"booking_option_line",option=tr(lang,f"plan_{row['device_plan']}"))+"\n" if row["service"]=="check_device" else ""
         refund_line=tr(lang,"refund_due_line",amount=await repo.refund_amount_due(row["id"]))+"\n" if row["status"]=="cancelled" and await repo.refund_amount_due(row["id"]) else ""
-        parts.append(tr(lang,"booking_status",id=row["id"],status=tr(lang,"status_"+row["status"]),service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,refund_line=refund_line,area=row["area"],slot=row["slot_label"],price=row["price"]))
+        active_marker="🟢 " if row["status"] in {"awaiting_deposit","awaiting_verification","pending","assigned"} else ""
+        parts.append(tr(lang,"booking_status",active_marker=active_marker,id=row["id"],status=tr(lang,"status_"+row["status"]),service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,refund_line=refund_line,area=row["area"],slot=row["slot_label"],price=row["price"]))
         if row["status"] in ("awaiting_deposit","awaiting_verification","pending","assigned"):
             buttons.append([InlineKeyboardButton(text=tr(lang,"cancel_booking")+f" #{row['id']}",callback_data=f"mycancel:{row['id']}")])
         if row["status"]=="awaiting_deposit":

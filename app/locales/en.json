@@ -35,7 +35,7 @@
   "cancel": "✖️ Cancel / ሰርዝ",
   "cancelled": "Cancelled.",
   "booking_none": "You have no booking.",
-  "booking_status": "Booking #{id}\nStatus: {status}\nService: {service}\nDevice: {device}\n{option_line}{refund_line}Area: {area}\nTime: {slot}\nPrice: {price} ETB",
+  "booking_status": "{active_marker}Booking #{id}\nStatus: {status}\nService: {service}\nDevice: {device}\n{option_line}{refund_line}Area: {area}\nTime: {slot}\nPrice: {price} ETB",
   "booking_option_line": "Option: {option}",
   "cancel_booking": "Cancel booking",
   "booking_cancelled": "Your booking was cancelled.",
