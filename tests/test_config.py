@@ -18,5 +18,9 @@ def test_single_package_and_deposit_prices_are_loaded_from_config():
     assert settings.deposit_amounts == {"single": 100, "package": 150, "shop_with_me": 150}
     assert settings.deposit_hold_minutes == 60
     assert settings.reschedule_min_hours == 24
+    assert settings.reminders.min_days_ahead == 7
+    assert settings.reminders.hours_before == 48
+    assert settings.reminders.day_of_time.isoformat(timespec="minutes") == "08:00"
+    assert settings.reminders.poll_seconds == 30
     assert settings.payment_accounts["telebirr_number"].strip()
     assert settings.payment_accounts["bank_account"].strip()

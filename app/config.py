@@ -16,6 +16,13 @@ class Slot:
     time: str
 
 @dataclass(frozen=True)
+class ReminderTiming:
+    min_days_ahead: int
+    hours_before: int
+    day_of_time: time
+    poll_seconds: int
+
+@dataclass(frozen=True)
 class Settings:
     prices: dict[str, int]
     deposit_amounts: dict[str, int]
@@ -26,6 +33,7 @@ class Settings:
     time_slots: list[SlotTemplate]
     capacity_per_slot: int
     booking_days_ahead: int
+    reminders: ReminderTiming
 
     @classmethod
     def load(cls, path: str | Path = "config.json") -> "Settings":
@@ -40,6 +48,13 @@ class Settings:
         deposit_amounts={str(k): int(v) for k, v in raw.get("deposit_amounts", {}).items()}
         deposit_hold_minutes=int(raw.get("deposit_hold_minutes",60))
         reschedule_min_hours=int(raw.get("reschedule_min_hours",24))
+        reminder_raw=raw.get("reminders",{})
+        reminders=ReminderTiming(
+            min_days_ahead=int(reminder_raw.get("min_days_ahead",7)),
+            hours_before=int(reminder_raw.get("hours_before",48)),
+            day_of_time=time.fromisoformat(str(reminder_raw.get("day_of_time","08:00"))),
+            poll_seconds=int(reminder_raw.get("poll_seconds",30)),
+        )
         payment_accounts={str(k): str(v) for k,v in raw.get("payment_accounts",{}).items()}
         areas=[str(a).strip() for a in raw["areas"]]
         time_slots=[SlotTemplate(**slot) for slot in raw["time_slots"]]
@@ -49,6 +64,8 @@ class Settings:
             raise ValueError("deposit_amounts must include non-negative single, package, and shop_with_me values")
         if deposit_hold_minutes<1 or reschedule_min_hours<1:
             raise ValueError("deposit and reschedule times must be positive")
+        if reminders.min_days_ahead<1 or reminders.hours_before<=reschedule_min_hours or reminders.poll_seconds<1:
+            raise ValueError("reminder timings must be positive and the advance reminder must precede the reschedule cutoff")
         if not {"telebirr_name","telebirr_number","bank_name","bank_account","bank_account_name"}.issubset(payment_accounts):
             raise ValueError("payment_accounts must include Telebirr and bank account details")
         if not areas or any(not area for area in areas):
@@ -57,7 +74,7 @@ class Settings:
             raise ValueError("time_slots must contain unique IDs")
         if any(not slot.id or not slot.time for slot in time_slots):
             raise ValueError("each time slot needs a non-empty id and time")
-        return cls(prices,deposit_amounts,deposit_hold_minutes,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead)
+        return cls(prices,deposit_amounts,deposit_hold_minutes,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead,reminders)
 
     def upcoming_slots(self, today: date | None = None) -> list[Slot]:
         start = today or datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()

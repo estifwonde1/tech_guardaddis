@@ -62,3 +62,17 @@ ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS payments_reference_unique ON payments(lower(reference)) WHERE reference IS NOT NULL;
 CREATE INDEX IF NOT EXISTS payments_booking_type_status_idx ON payments(booking_id,payment_type,status);
 CREATE INDEX IF NOT EXISTS payments_paid_at_idx ON payments(paid_at) WHERE status='verified';
+CREATE TABLE IF NOT EXISTS booking_reminders (
+  id BIGSERIAL PRIMARY KEY,
+  booking_id BIGINT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  reminder_type TEXT NOT NULL CHECK (reminder_type IN ('48h','day_of')),
+  recipient_kind TEXT NOT NULL CHECK (recipient_kind IN ('client','worker','team')),
+  recipient_id BIGINT NOT NULL,
+  slot_starts_at TIMESTAMPTZ NOT NULL,
+  message_text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sending' CHECK (status IN ('sending','sent','failed')),
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
+  error_type TEXT,
+  UNIQUE(booking_id,reminder_type,recipient_kind,recipient_id,slot_starts_at)
+);

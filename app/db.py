@@ -212,6 +212,50 @@ class Repository:
                     booking_id,target_slot_id,target_label,target_start)
                 return "moved"
 
+    async def due_booking_reminders(self, now: datetime, min_days_ahead: int, hours_before: int,
+                                    reschedule_min_hours: int, day_of_time) -> list[asyncpg.Record]:
+        async with self.pool.acquire() as c:
+            return await c.fetch("""SELECT b.*,u.language,u.display_name,
+                    GREATEST(0,b.price-COALESCE((SELECT SUM(p.amount) FROM payments p
+                        WHERE p.booking_id=b.id AND p.status='verified'),0))::int AS balance_due,
+                    (b.slot_starts_at <= $1::timestamptz+($3::int*interval '1 hour') AND
+                     b.slot_starts_at >= $1::timestamptz+($4::int*interval '1 hour')) AS remind_48h,
+                    ((b.slot_starts_at AT TIME ZONE 'Africa/Addis_Ababa')::date =
+                       ($1 AT TIME ZONE 'Africa/Addis_Ababa')::date AND
+                     ($1 AT TIME ZONE 'Africa/Addis_Ababa')::time >= $5::time) AS remind_day
+                FROM bookings b JOIN users u ON u.telegram_id=b.user_id
+                WHERE b.status IN ('pending','assigned') AND b.slot_starts_at IS NOT NULL
+                  AND b.slot_starts_at>$1
+                  AND b.created_at <= b.slot_starts_at-($2::int*interval '1 day')
+                  AND ((b.slot_starts_at <= $1::timestamptz+($3::int*interval '1 hour') AND
+                        b.slot_starts_at >= $1::timestamptz+($4::int*interval '1 hour')) OR
+                       ((b.slot_starts_at AT TIME ZONE 'Africa/Addis_Ababa')::date =
+                          ($1 AT TIME ZONE 'Africa/Addis_Ababa')::date AND
+                        ($1 AT TIME ZONE 'Africa/Addis_Ababa')::time >= $5::time))
+                ORDER BY b.slot_starts_at,b.id""",now,min_days_ahead,hours_before,reschedule_min_hours,day_of_time)
+
+    async def claim_booking_reminder(self, booking_id: int, reminder_type: str, recipient_kind: str,
+                                     recipient_id: int, slot_starts_at: datetime, message_text: str,
+                                     attempted_at: datetime) -> int | None:
+        async with self.pool.acquire() as c:
+            row=await c.fetchrow("""INSERT INTO booking_reminders
+                    (booking_id,reminder_type,recipient_kind,recipient_id,slot_starts_at,message_text,attempted_at)
+                SELECT b.id,$2,$3,$4,b.slot_starts_at,$6,$7 FROM bookings b
+                WHERE b.id=$1 AND b.status IN ('pending','assigned') AND b.slot_starts_at=$5
+                  AND (($3='client' AND b.user_id=$4) OR
+                       ($3='worker' AND b.status='assigned' AND b.assigned_user_id=$4) OR
+                       ($3='team' AND b.status='pending' AND b.assigned_user_id IS NULL))
+                ON CONFLICT(booking_id,reminder_type,recipient_kind,recipient_id,slot_starts_at) DO NOTHING
+                RETURNING id""",booking_id,reminder_type,recipient_kind,recipient_id,slot_starts_at,message_text,attempted_at)
+        return row["id"] if row else None
+
+    async def finish_booking_reminder(self, reminder_id: int, sent_at: datetime | None,
+                                      error_type: str | None = None) -> None:
+        status="sent" if sent_at is not None else "failed"
+        async with self.pool.acquire() as c:
+            await c.execute("UPDATE booking_reminders SET status=$2,sent_at=$3,error_type=$4 WHERE id=$1 AND status='sending'",
+                            reminder_id,status,sent_at,error_type)
+
     async def balance_due_for_worker(self, booking_id: int, worker_id: int) -> int | None:
         async with self.pool.acquire() as c:
             row = await c.fetchrow("""SELECT b.price,b.status,b.assigned_user_id,

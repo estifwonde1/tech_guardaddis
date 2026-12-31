@@ -11,6 +11,7 @@ from .db import Repository
 from .handlers import router
 from .health import start_health_server
 from .i18n import tr
+from .reminders import reminder_loop
 
 async def expire_deposit_holds(bot: Bot, repo: Repository) -> None:
     while True:
@@ -54,6 +55,7 @@ async def main() -> None:
     dp=Dispatcher()
     dp.include_router(router)
     expiry_task=asyncio.create_task(expire_deposit_holds(bot,repo))
+    reminders_task=asyncio.create_task(reminder_loop(bot,repo,settings,team_id))
     health_server=None
     health_enabled=os.environ.get("HEALTH_SERVER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     try:
@@ -74,7 +76,8 @@ async def main() -> None:
             health_server.close()
             await health_server.wait_closed()
         expiry_task.cancel()
-        await asyncio.gather(expiry_task,return_exceptions=True)
+        reminders_task.cancel()
+        await asyncio.gather(expiry_task,reminders_task,return_exceptions=True)
         await bot.session.close()
         await repo.close()
 

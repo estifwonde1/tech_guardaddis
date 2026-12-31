@@ -11,6 +11,12 @@
   },
   "deposit_hold_minutes": 60,
   "reschedule_min_hours": 24,
+  "reminders": {
+    "min_days_ahead": 7,
+    "hours_before": 48,
+    "day_of_time": "08:00",
+    "poll_seconds": 30
+  },
   "payment_accounts": {
     "telebirr_name": "TEST - DO NOT PAY",
     "telebirr_number": "0900000000",
