@@ -137,18 +137,21 @@ class Repository:
                     await c.execute("UPDATE payments SET status='rejected',processed_at=now() WHERE booking_id=$1 AND status='pending'",booking_id)
             return row is not None
 
-    async def claim(self, booking_id: int, user_id: int, name: str) -> bool:
+    async def claim(self, booking_id: int, user_id: int, name: str) -> str:
         async with self.pool.acquire() as c:
             async with c.transaction():
-                slot_id = await c.fetchval("SELECT slot_id FROM bookings WHERE id=$1", booking_id)
-                if slot_id is None: return False
+                booking = await c.fetchrow("SELECT slot_id,status,assigned_user_id FROM bookings WHERE id=$1", booking_id)
+                if booking is None: return "already_taken"
+                slot_id = booking["slot_id"]
                 await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", slot_id)
+                booking = await c.fetchrow("SELECT status,assigned_user_id FROM bookings WHERE id=$1", booking_id)
+                if booking is None or booking["status"] != "pending": return "already_taken"
                 already_assigned = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
-                    WHERE slot_id=$1 AND assigned_user_id=$2 AND status='assigned')""", slot_id, user_id)
-                if already_assigned: return False
+                    WHERE slot_id=$1 AND assigned_user_id=$2 AND status='assigned' AND id<>$3)""", slot_id, user_id, booking_id)
+                if already_assigned: return "worker_conflict"
                 row = await c.fetchrow("""UPDATE bookings SET status='assigned',assigned_user_id=$2,assigned_name=$3,updated_at=now()
                     WHERE id=$1 AND status='pending' RETURNING id""", booking_id, user_id, name)
-                return row is not None
+                return "claimed" if row is not None else "already_taken"
 
     async def update_status(self, booking_id: int, actor_id: int, status: str) -> bool:
         async with self.pool.acquire() as c:

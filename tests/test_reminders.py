@@ -145,7 +145,7 @@ async def test_day_reminder_goes_to_assigned_worker_instead_of_team(repo):
     start = clock.now().replace(hour=13, minute=0)
     booking_id = await make_booking(repo, 1104, start, "reminder-day-worker")
     await set_created_at(repo, booking_id, start - timedelta(days=8))
-    assert await repo.claim(booking_id, 2204, "Worker")
+    assert await repo.claim(booking_id, 2204, "Worker") == "claimed"
     bot = FakeBot()
 
     assert await send_due_reminders(bot, repo, settings, -1009, clock.now()) == 2

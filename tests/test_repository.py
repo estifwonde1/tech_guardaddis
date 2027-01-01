@@ -50,7 +50,8 @@ async def test_only_one_team_member_can_claim_booking(repo):
                "request_id": str(uuid.uuid4()), "slot_id": "claim-slot", "slot_label": "test time", "phone": "+251900000001", "price": 1200}
     booking_id = (await repo.create_booking(payload))[0]
     first, second = await asyncio.gather(repo.claim(booking_id, 301, "A"), repo.claim(booking_id, 302, "B"))
-    assert sorted([first, second]) == [False, True]
+    assert first == "claimed" or second == "claimed"
+    assert {first, second} == {"claimed", "already_taken"}
     row = await repo.get_booking(booking_id)
     assert row["status"] == "assigned"
     assert row["assigned_user_id"] in (301, 302)
@@ -86,10 +87,10 @@ async def test_slot_capacity_is_three_and_each_worker_gets_one_booking(repo):
     assert await repo.create_booking({**base, "user_id": 504, "request_id": str(uuid.uuid4())}, capacity=3) is None
     assert await repo.free_slots(["capacity-slot"], capacity=3) == set()
 
-    assert await repo.claim(booking_ids[0], 601, "Worker 1")
-    assert not await repo.claim(booking_ids[1], 601, "Worker 1")
-    assert await repo.claim(booking_ids[1], 602, "Worker 2")
-    assert await repo.claim(booking_ids[2], 603, "Worker 3")
+    assert await repo.claim(booking_ids[0], 601, "Worker 1") == "claimed"
+    assert await repo.claim(booking_ids[1], 601, "Worker 1") == "worker_conflict"
+    assert await repo.claim(booking_ids[1], 602, "Worker 2") == "claimed"
+    assert await repo.claim(booking_ids[2], 603, "Worker 3") == "claimed"
     balance_payment=await repo.record_balance_payment(booking_ids[0],601,"cash",None)
     assert isinstance(balance_payment,tuple) and balance_payment[1]==500
     assert await repo.update_status(booking_ids[0], 601, "done")
@@ -138,8 +139,8 @@ async def test_balance_payment_reference_is_unique_across_payment_types(repo):
             "slot_label": "test time", "phone": "+251911111116", "price": 500}
     first_id = (await repo.create_booking({**base,"user_id":706,"request_id":str(uuid.uuid4()),"slot_id":"pay-ref-1"}))[0]
     second_id = (await repo.create_booking({**base,"user_id":707,"request_id":str(uuid.uuid4()),"slot_id":"pay-ref-2"}))[0]
-    assert await repo.claim(first_id,801,"Worker")
-    assert await repo.claim(second_id,802,"Worker")
+    assert await repo.claim(first_id,801,"Worker") == "claimed"
+    assert await repo.claim(second_id,802,"Worker") == "claimed"
     first_payment = await repo.record_balance_payment(first_id,801,"bank","TX-100")
     assert isinstance(first_payment,tuple)
     async with repo.pool.acquire() as conn:
@@ -174,10 +175,10 @@ async def test_rejected_deposit_can_be_resent_and_only_verified_booking_is_claim
     payload={"user_id":902,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"tablet","device_plan":"package",
         "area":"Bole","slot_id":"deposit-review-slot","slot_label":"test time","slot_starts_at":start,"phone":"+251911111119","price":900}
     booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=150)
-    assert await repo.claim(booking_id,811,"Worker") is False
+    assert await repo.claim(booking_id,811,"Worker") == "already_taken"
     first=await repo.submit_deposit(booking_id,902,"telebirr","DEP-REJECT-1")
     assert isinstance(first,int)
-    assert await repo.claim(booking_id,811,"Worker") is False
+    assert await repo.claim(booking_id,811,"Worker") == "already_taken"
     user_id,returned_booking=await repo.decide_deposit(first,812,False)
     assert (user_id,returned_booking)==(902,booking_id)
     row=await repo.get_booking(booking_id)
@@ -187,7 +188,7 @@ async def test_rejected_deposit_can_be_resent_and_only_verified_booking_is_claim
     await repo.decide_deposit(second,813,True,reference="ACCOUNT-VERIFY-2")
     row=await repo.get_booking(booking_id)
     assert row["status"]=="pending"
-    assert await repo.claim(booking_id,811,"Worker")
+    assert await repo.claim(booking_id,811,"Worker") == "claimed"
     deposit=await repo.pool.fetchrow("SELECT * FROM payments WHERE id=$1",second)
     assert deposit["status"]=="verified" and deposit["worker_id"]==813 and deposit["paid_at"] is not None
     assert await repo.balance_due_for_worker(booking_id,811)==750
@@ -269,7 +270,7 @@ async def test_team_cancellation_marks_refund_due_but_client_cancellation_keeps_
         return bid
     team_cancelled=await paid_booking(906,"refund-slot-1","DEP-REFUND-1")
     client_cancelled=await paid_booking(907,"refund-slot-2","DEP-REFUND-2")
-    assert await repo.claim(team_cancelled,815,"Assigned")
+    assert await repo.claim(team_cancelled,815,"Assigned") == "claimed"
     assert await repo.update_status(team_cancelled,815,"cancelled")
     assert await repo.refund_amount_due(team_cancelled)==100
     assert await repo.mark_refunded(team_cancelled,816)==100
@@ -285,7 +286,7 @@ async def test_reschedule_once_keeps_deposit_clears_worker_and_enforces_24_hours
     booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=100)
     deposit_id=await repo.submit_deposit(booking_id,908,"bank","DEP-RESCHEDULE")
     await repo.decide_deposit(deposit_id,817,True,reference="ACCOUNT-RESCHEDULE")
-    assert await repo.claim(booking_id,818,"Worker")
+    assert await repo.claim(booking_id,818,"Worker") == "claimed"
     result=await repo.reschedule_booking(booking_id,908,"old-reschedule-slot",old_start,"new-reschedule-slot","new time",
         datetime.now(timezone.utc)+timedelta(days=4),3,24)
     assert result=="moved"

@@ -178,8 +178,8 @@ async def test_30_clients_double_confirm_capacity_and_concurrent_claim_load(load
     claim_results = await run_together(claim_calls)
     claim_timings = [elapsed for _value, elapsed in claim_results]
     claim_values = [value for value, _elapsed in claim_results]
-    assert claim_values.count(True) == 3
-    assert claim_values.count(False) == 21
+    assert claim_values.count("claimed") == 3
+    assert claim_values.count("already_taken") + claim_values.count("worker_conflict") == 21
 
     assigned = await repo.pool.fetch(
         "SELECT id, assigned_user_id FROM bookings WHERE slot_id=$1 AND status='assigned'", claim_slot

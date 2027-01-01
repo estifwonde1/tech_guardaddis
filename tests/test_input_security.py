@@ -7,6 +7,7 @@ from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, date_button_label, date_page_slice,
                           ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
                           format_slot_id, is_team_worker,
+                          claim_booking,
                           language_command, language_kb, language_menu_button, menu_kb,
                           nav_kb, normalize_phone, set_language, stale_callback, stale_message, stats_command,
                           show_booking_dates,
@@ -14,6 +15,28 @@ from app.handlers import (begin_device, booking_summary, clean_single_line, date
                           deposit_needs_screenshot, verify_or_reject_deposit, TeamDeposit)
 from app.i18n import tr
 from app.middleware import UserActivityMiddleware
+
+
+@pytest.mark.parametrize("language,result,key", [
+    ("en", "already_taken", "already_claimed"),
+    ("en", "worker_conflict", "worker_slot_conflict"),
+    ("am", "already_taken", "already_claimed"),
+    ("am", "worker_conflict", "worker_slot_conflict"),
+])
+@pytest.mark.asyncio
+async def test_claim_failure_message_names_only_its_actual_reason(language, result, key):
+    repo = SimpleNamespace(language=AsyncMock(return_value=language), claim=AsyncMock(return_value=result))
+    call = SimpleNamespace(
+        message=SimpleNamespace(chat=SimpleNamespace(id=-10055)),
+        from_user=SimpleNamespace(id=301, full_name="Worker"),
+        data="claim:77",
+        answer=AsyncMock(),
+    )
+
+    await claim_booking(call, repo, -10055, {301})
+
+    assert call.answer.await_args.args[0] == tr(language, key)
+    assert call.answer.await_args.kwargs == {"show_alert": True}
 
 
 @pytest.mark.parametrize("value,expected", [

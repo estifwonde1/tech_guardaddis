@@ -699,8 +699,11 @@ async def reschedule_slot(call: CallbackQuery,state: FSMContext,repo: Repository
 async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int]):
     if not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids): return await call.answer()
     booking_id=int(call.data.split(":")[1]); name=clean_single_line(call.from_user.full_name)
-    if not await repo.claim(booking_id,call.from_user.id,name):
-        await call.answer(tr("en","already_claimed"),show_alert=True); return
+    claim_result=await repo.claim(booking_id,call.from_user.id,name)
+    if claim_result!="claimed":
+        lang=await lang_for(call.from_user.id,repo)
+        message_key="worker_slot_conflict" if claim_result=="worker_conflict" else "already_claimed"
+        await call.answer(tr(lang,message_key),show_alert=True); return
     row=await repo.get_booking(booking_id); lang=await lang_for(row["user_id"],repo)
     await call.bot.send_message(row["user_id"],tr(lang,"assigned_client",name=name))
     await call.message.edit_reply_markup(reply_markup=assigned_actions_kb(booking_id)); await call.answer(tr("en","claimed",id=booking_id,name=name))
