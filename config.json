@@ -31,7 +31,8 @@
     "Bole",
     "Piazza",
     "Kazanchis",
-    "CMC"
+    "CMC",
+    "Megenagna"
   ],
   "time_slots": [
     {"id": "am", "time": "09:00"},
