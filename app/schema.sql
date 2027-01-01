@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS payments (
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS refund_status TEXT NOT NULL DEFAULT 'none' CHECK (refund_status IN ('none','due','refunded'));
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_by BIGINT;
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS proof_file_id TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS payments_reference_unique ON payments(lower(reference)) WHERE reference IS NOT NULL;
 CREATE INDEX IF NOT EXISTS payments_booking_type_status_idx ON payments(booking_id,payment_type,status);
 CREATE INDEX IF NOT EXISTS payments_paid_at_idx ON payments(paid_at) WHERE status='verified';

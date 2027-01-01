@@ -6,7 +6,9 @@ import pytest
 from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, is_team_worker,
                           language_command, language_kb, language_menu_button, menu_kb,
-                          nav_kb, normalize_phone, set_language, stale_callback, stale_message)
+                          nav_kb, normalize_phone, set_language, stale_callback, stale_message,
+                          deposit_submission_from_message, save_deposit_submission,
+                          deposit_needs_screenshot, verify_or_reject_deposit, TeamDeposit)
 from app.i18n import tr
 
 
@@ -41,6 +43,73 @@ def test_phone_error_text_is_bilingual_and_asks_for_ethiopian_number():
 def test_single_line_text_removes_controls_and_collapses_newlines():
     assert clean_single_line("Estif\nWonde\x00\tTeam", 30) == "Estif Wonde Team"
     assert len(clean_single_line("x" * 200)) == 120
+
+
+@pytest.mark.parametrize("message,expected", [
+    (SimpleNamespace(photo=[SimpleNamespace(file_id="photo-file-id")], document=None, text=None), (None,"photo-file-id")),
+    (SimpleNamespace(photo=None, document=SimpleNamespace(mime_type="image/png",file_id="image-file-id"), text=None), (None,"image-file-id")),
+    (SimpleNamespace(photo=None, document=SimpleNamespace(mime_type="application/pdf",file_id="pdf-file-id"), text=None), (None,None)),
+    (SimpleNamespace(photo=None, document=None, text="TX-CLIENT-REF"), ("TX-CLIENT-REF",None)),
+    (SimpleNamespace(photo=None, document=None, text=None), (None,None)),
+])
+def test_deposit_input_accepts_image_file_or_optional_typed_reference(message, expected):
+    assert deposit_submission_from_message(message) == expected
+
+
+def test_deposit_screenshot_prompt_is_bilingual():
+    assert tr("en","deposit_screenshot_prompt") == "Send a screenshot of your payment."
+    assert "ስክሪንሾት" in tr("am","deposit_screenshot_prompt")
+
+
+@pytest.mark.asyncio
+async def test_deposit_screenshot_is_copied_to_team_and_file_id_is_saved():
+    settings=Settings.load("config.json")
+    repo=SimpleNamespace(
+        language=AsyncMock(return_value="en"),
+        submit_deposit=AsyncMock(return_value=91),
+        get_booking=AsyncMock(return_value={"id":77,"display_name":"Buyer","user_id":505,
+            "deposit_required":100,"service":"check_device","slot_label":"Tuesday, Jan 5 · 1:00 PM (LT)"}),
+    )
+    state=SimpleNamespace(get_data=AsyncMock(return_value={"booking_id":77,"method":"telebirr"}),clear=AsyncMock())
+    bot=SimpleNamespace(copy_message=AsyncMock())
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=505),from_user=SimpleNamespace(id=505),
+        message_id=123,bot=bot,answer=AsyncMock())
+
+    await save_deposit_submission(message,state,repo,settings,-10055,None,"telegram-file-id")
+
+    repo.submit_deposit.assert_awaited_once_with(77,505,"telebirr",None,"telegram-file-id",settings.deposit_max_attempts)
+    bot.copy_message.assert_awaited_once()
+    kwargs=bot.copy_message.await_args.kwargs
+    assert kwargs["from_chat_id"]==505 and kwargs["message_id"]==123 and kwargs["chat_id"]==-10055
+    assert "booking #77" in kwargs["caption"].lower() and "100 ETB" in kwargs["caption"]
+    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data=="deposit:91:verify"
+    state.clear.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_non_image_deposit_input_gets_clear_screenshot_request():
+    repo=SimpleNamespace(language=AsyncMock(return_value="am"))
+    message=SimpleNamespace(from_user=SimpleNamespace(id=606),answer=AsyncMock())
+    await deposit_needs_screenshot(message,repo)
+    assert message.answer.await_args.args[0]==tr("am","deposit_screenshot_prompt")
+
+
+@pytest.mark.asyncio
+async def test_verify_button_prompts_worker_for_account_reference():
+    from app.config import Settings
+
+    settings=Settings.load("config.json")
+    state=SimpleNamespace(update_data=AsyncMock(),set_state=AsyncMock())
+    message=SimpleNamespace(chat=SimpleNamespace(id=-1001),message_id=818,answer=AsyncMock())
+    call=SimpleNamespace(message=message,data="deposit:77:verify",from_user=SimpleNamespace(id=55),answer=AsyncMock())
+    repo=SimpleNamespace(pending_deposit=AsyncMock(return_value={"booking_id":9,"amount":100}),
+                         language=AsyncMock(return_value="am"))
+
+    await verify_or_reject_deposit(call,state,repo,settings,-1001,{55})
+
+    state.update_data.assert_awaited_once_with(deposit_payment_id=77,deposit_team_chat_id=-1001,deposit_team_message_id=818)
+    state.set_state.assert_awaited_once_with(TeamDeposit.reference)
+    assert "በሂሳባችን መዝገብ" in message.answer.await_args.args[0]
 
 
 def test_team_action_requires_configured_group_and_worker_id():

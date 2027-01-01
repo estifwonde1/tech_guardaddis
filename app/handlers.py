@@ -27,7 +27,8 @@ class BookingFlow(StatesGroup):
 class QuestionFlow(StatesGroup): question = State()
 class RatingFlow(StatesGroup): stars = State(); comment = State()
 class TeamPayment(StatesGroup): reference = State()
-class DepositFlow(StatesGroup): reference = State()
+class TeamDeposit(StatesGroup): reference = State()
+class DepositFlow(StatesGroup): submission = State()
 class RescheduleFlow(StatesGroup): weekday = State(); date = State(); slot = State()
 
 DEVICES = ("phone", "laptop", "tablet")
@@ -376,33 +377,72 @@ async def choose_deposit_method(call: CallbackQuery,state: FSMContext,repo: Repo
     if amount is None: return await call.answer(tr(lang,"deposit_no_longer_open"),show_alert=True)
     account=payment_account_text(lang,method,settings)
     await state.update_data(booking_id=bid,method=method)
-    await state.set_state(DepositFlow.reference)
+    await state.set_state(DepositFlow.submission)
     await call.message.answer(tr(lang,"deposit_instructions",amount=amount,method=tr(lang,"payment_method_"+method),account=account))
+    await call.message.answer(tr(lang,"deposit_screenshot_prompt"))
     await call.answer()
 
-@router.message(DepositFlow.reference,F.text)
-async def submit_deposit_reference(message: Message,state: FSMContext,repo: Repository,team_id: int | None):
+def deposit_submission_from_message(message: Message) -> tuple[str | None,str | None]:
+    if message.photo:
+        return None,message.photo[-1].file_id
+    if message.document and (message.document.mime_type or "").lower().startswith("image/"):
+        return None,message.document.file_id
+    if message.text:
+        reference=clean_single_line(message.text,129).strip()
+        return (reference,None) if reference else (None,None)
+    return None,None
+
+async def save_deposit_submission(message: Message,state: FSMContext,repo: Repository,settings: Settings,
+                                  team_id: int | None,reference: str | None,proof_file_id: str | None):
     if message.chat.type!="private": return
-    reference=(message.text or "").strip()
-    if not reference or len(reference)>128:
-        return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid_payment_reference"))
     data=await state.get_data()
-    result=await repo.submit_deposit(data["booking_id"],message.from_user.id,data["method"],reference)
     lang=await lang_for(message.from_user.id,repo)
+    if reference and len(reference)>128:
+        return await message.answer(tr(lang,"invalid_payment_reference"))
+    result=await repo.submit_deposit(data["booking_id"],message.from_user.id,data["method"],reference,
+                                     proof_file_id,settings.deposit_max_attempts)
     if isinstance(result,str):
         if result=="reference_used": return await message.answer(tr(lang,"deposit_reference_used"))
+        if result=="attempt_limit": return await message.answer(tr(lang,"deposit_attempt_limit"))
+        if result=="reference_invalid": return await message.answer(tr(lang,"invalid_payment_reference"))
         await state.clear()
         return await message.answer(tr(lang,"deposit_no_longer_open"),reply_markup=menu_kb(lang))
     await state.clear()
     if team_id is None:
         return await message.answer(tr(lang,"deposit_sent_no_team"),reply_markup=menu_kb(lang))
     booking=await repo.get_booking(data["booking_id"])
-    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference=reference,service=tr("en",booking["service"]),slot=booking["slot_label"])
+    reference_line=tr("en","deposit_client_reference_line",reference=reference)+"\n" if reference else ""
+    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference_line=reference_line,service=tr("en",booking["service"]),slot=booking["slot_label"])
     try:
-        await message.bot.send_message(team_id,team_text,reply_markup=deposit_verification_kb(result))
+        if proof_file_id:
+            await message.bot.copy_message(chat_id=team_id,from_chat_id=message.chat.id,message_id=message.message_id,
+                                           caption=team_text,reply_markup=deposit_verification_kb(result))
+        else:
+            await message.bot.send_message(team_id,team_text,reply_markup=deposit_verification_kb(result))
     except TelegramAPIError:
         return await message.answer(tr(lang,"deposit_sent_no_team"),reply_markup=menu_kb(lang))
-    await message.answer(tr(lang,"deposit_reference_sent"),reply_markup=menu_kb(lang))
+    await message.answer(tr(lang,"deposit_proof_sent"),reply_markup=menu_kb(lang))
+
+@router.message(DepositFlow.submission,F.text)
+async def submit_deposit_text(message: Message,state: FSMContext,repo: Repository,settings: Settings,team_id: int | None):
+    reference,proof_file_id=deposit_submission_from_message(message)
+    await save_deposit_submission(message,state,repo,settings,team_id,reference,proof_file_id)
+
+@router.message(DepositFlow.submission,F.photo)
+async def submit_deposit_photo(message: Message,state: FSMContext,repo: Repository,settings: Settings,team_id: int | None):
+    reference,proof_file_id=deposit_submission_from_message(message)
+    await save_deposit_submission(message,state,repo,settings,team_id,reference,proof_file_id)
+
+@router.message(DepositFlow.submission,F.document)
+async def submit_deposit_image_file(message: Message,state: FSMContext,repo: Repository,settings: Settings,team_id: int | None):
+    reference,proof_file_id=deposit_submission_from_message(message)
+    if proof_file_id is None:
+        return await message.answer(tr(await lang_for(message.from_user.id,repo),"deposit_screenshot_prompt"))
+    await save_deposit_submission(message,state,repo,settings,team_id,reference,proof_file_id)
+
+@router.message(DepositFlow.submission)
+async def deposit_needs_screenshot(message: Message,repo: Repository):
+    await message.answer(tr(await lang_for(message.from_user.id,repo),"deposit_screenshot_prompt"))
 
 @router.callback_query(F.data.startswith("depositresume:"))
 async def resume_deposit(call: CallbackQuery,repo: Repository):
@@ -414,24 +454,57 @@ async def resume_deposit(call: CallbackQuery,repo: Repository):
     await call.message.answer(tr(lang,"deposit_choose_method",amount=amount),reply_markup=deposit_methods_kb(lang,bid)); await call.answer()
 
 @router.callback_query(F.data.startswith("deposit:"))
-async def verify_or_reject_deposit(call: CallbackQuery,repo: Repository,settings: Settings,team_id: int | None,worker_ids: set[int]):
+async def verify_or_reject_deposit(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings,team_id: int | None,worker_ids: set[int]):
     if not call.message or not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids): return await call.answer()
     try: _prefix,payment_s,decision=call.data.split(":"); payment_id=int(payment_s)
     except ValueError: return await call.answer()
     if decision not in {"verify","reject"}: return await call.answer()
-    result=await repo.decide_deposit(payment_id,call.from_user.id,decision=="verify",settings.deposit_hold_minutes)
+    if decision=="verify":
+        payment=await repo.pending_deposit(payment_id)
+        if not payment: return await call.answer(tr("en","deposit_already_decided"),show_alert=True)
+        lang=await lang_for(call.from_user.id,repo)
+        await state.update_data(deposit_payment_id=payment_id,deposit_team_chat_id=call.message.chat.id,
+                                deposit_team_message_id=call.message.message_id)
+        await state.set_state(TeamDeposit.reference)
+        await call.message.answer(tr(lang,"deposit_enter_account_reference",booking_id=payment["booking_id"],amount=payment["amount"]))
+        await call.answer()
+        return
+    result=await repo.decide_deposit(payment_id,call.from_user.id,False,settings.deposit_hold_minutes)
     if isinstance(result,str): return await call.answer(tr("en","deposit_already_decided"),show_alert=True)
     user_id,booking_id=result
     lang=await lang_for(user_id,repo)
-    if decision=="verify":
-        booking=await repo.get_booking(booking_id)
-        await call.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("en","take_it"),callback_data=f"claim:{booking_id}")]]))
-        await call.bot.send_message(user_id,tr(lang,"deposit_verified",booking_id=booking_id))
-        await call.answer(tr("en","deposit_verified_team"))
-    else:
-        await call.message.edit_reply_markup(reply_markup=None)
-        await call.bot.send_message(user_id,tr(lang,"deposit_rejected",hold_minutes=settings.deposit_hold_minutes),reply_markup=deposit_methods_kb(lang,booking_id))
-        await call.answer(tr("en","deposit_rejected_team"))
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.bot.send_message(user_id,tr(lang,"deposit_rejected",hold_minutes=settings.deposit_hold_minutes),reply_markup=deposit_methods_kb(lang,booking_id))
+    await call.answer(tr("en","deposit_rejected_team"))
+
+@router.message(TeamDeposit.reference,F.text)
+async def verify_deposit_with_reference(message: Message,state: FSMContext,repo: Repository,settings: Settings,
+                                        team_id: int | None,worker_ids: set[int]):
+    if not is_team_worker(message.chat.id,team_id,message.from_user.id,worker_ids): return
+    data=await state.get_data()
+    if message.chat.id!=data.get("deposit_team_chat_id"): return
+    reference=clean_single_line(message.text or "",129).strip()
+    lang=await lang_for(message.from_user.id,repo)
+    if not reference or len(reference)>128:
+        return await message.answer(tr(lang,"invalid_payment_reference"))
+    result=await repo.decide_deposit(data["deposit_payment_id"],message.from_user.id,True,
+                                     settings.deposit_hold_minutes,reference)
+    if result=="reference_used":
+        return await message.answer(tr(lang,"payment_reference_used"))
+    if isinstance(result,str):
+        await state.clear()
+        return await message.answer(tr(lang,"deposit_already_decided"))
+    user_id,booking_id=result
+    await state.clear()
+    try:
+        await message.bot.edit_message_reply_markup(chat_id=data["deposit_team_chat_id"],
+            message_id=data["deposit_team_message_id"],
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("en","take_it"),callback_data=f"claim:{booking_id}")]]))
+    except TelegramAPIError:
+        pass
+    client_lang=await lang_for(user_id,repo)
+    await message.bot.send_message(user_id,tr(client_lang,"deposit_verified",booking_id=booking_id))
+    await message.answer(tr(lang,"deposit_verified_team"))
 
 @router.callback_query(F.data=="flow:cancel")
 async def cancel_cb(call: CallbackQuery,state: FSMContext,repo: Repository):

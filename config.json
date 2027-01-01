@@ -10,6 +10,7 @@
     "shop_with_me": 150
   },
   "deposit_hold_minutes": 60,
+  "deposit_max_attempts": 3,
   "reschedule_min_hours": 24,
   "reminders": {
     "min_days_ahead": 7,

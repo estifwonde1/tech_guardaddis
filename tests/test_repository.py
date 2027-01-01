@@ -183,13 +183,59 @@ async def test_rejected_deposit_can_be_resent_and_only_verified_booking_is_claim
     assert row["status"]=="awaiting_deposit" and row["deposit_deadline"]>datetime.now(timezone.utc)
     second=await repo.submit_deposit(booking_id,902,"bank","DEP-VERIFY-2")
     assert isinstance(second,int)
-    await repo.decide_deposit(second,813,True)
+    await repo.decide_deposit(second,813,True,reference="ACCOUNT-VERIFY-2")
     row=await repo.get_booking(booking_id)
     assert row["status"]=="pending"
     assert await repo.claim(booking_id,811,"Worker")
     deposit=await repo.pool.fetchrow("SELECT * FROM payments WHERE id=$1",second)
     assert deposit["status"]=="verified" and deposit["worker_id"]==813 and deposit["paid_at"] is not None
     assert await repo.balance_due_for_worker(booking_id,811)==750
+
+async def test_screenshot_deposit_keeps_only_file_id_and_waits_for_account_reference(repo):
+    start=datetime.now(timezone.utc)+timedelta(days=3)
+    payload={"user_id":920,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone","device_plan":"single",
+        "area":"Bole","slot_id":"deposit-screenshot-slot","slot_label":"test time","slot_starts_at":start,
+        "phone":"+251911111129","price":500}
+    booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=100)
+    payment_id=await repo.submit_deposit(booking_id,920,"telebirr",proof_file_id="telegram-photo-file-id")
+    assert isinstance(payment_id,int)
+    payment=await repo.pool.fetchrow("SELECT reference,proof_file_id,status FROM payments WHERE id=$1",payment_id)
+    assert payment["reference"] is None and payment["proof_file_id"]=="telegram-photo-file-id"
+    assert payment["status"]=="pending"
+    booking=await repo.get_booking(booking_id)
+    assert booking["status"]=="awaiting_verification" and booking["deposit_deadline"] is None
+    assert await repo.expire_unpaid_bookings()==[]
+    assert await repo.decide_deposit(payment_id,820,True,reference="ACCOUNT-SCREENSHOT-1")== (920,booking_id)
+    payment=await repo.pool.fetchrow("SELECT reference,worker_id,status FROM payments WHERE id=$1",payment_id)
+    assert payment["reference"]=="ACCOUNT-SCREENSHOT-1" and payment["worker_id"]==820 and payment["status"]=="verified"
+
+async def test_verified_deposit_references_are_unique_across_payments(repo):
+    async def pending(user_id,slot):
+        payload={"user_id":user_id,"request_id":str(uuid.uuid4()),"service":"shop_with_me","device_type":"phone",
+            "area":"Bole","slot_id":slot,"slot_label":"test time","slot_starts_at":datetime.now(timezone.utc)+timedelta(days=3),
+            "phone":"+251911111130","price":1200}
+        booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=150)
+        payment_id=await repo.submit_deposit(booking_id,user_id,"bank",proof_file_id=f"file-{user_id}")
+        return booking_id,payment_id
+
+    first_booking,first_payment=await pending(921,"deposit-ref-unique-1")
+    second_booking,second_payment=await pending(922,"deposit-ref-unique-2")
+    assert await repo.decide_deposit(first_payment,821,True,reference="ACCOUNT-UNIQUE-REF")== (921,first_booking)
+    assert await repo.decide_deposit(second_payment,822,True,reference="ACCOUNT-UNIQUE-REF")=="reference_used"
+    assert (await repo.get_booking(second_booking))["status"]=="awaiting_verification"
+
+async def test_deposit_proof_attempt_limit_applies_to_resubmissions(repo):
+    payload={"user_id":923,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"tablet","area":"Bole",
+        "slot_id":"deposit-attempt-limit","slot_label":"test time","slot_starts_at":datetime.now(timezone.utc)+timedelta(days=3),
+        "phone":"+251911111131","price":500}
+    booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=100)
+    first=await repo.submit_deposit(booking_id,923,"telebirr",proof_file_id="file-first",max_attempts=2)
+    assert isinstance(first,int)
+    assert await repo.decide_deposit(first,823,False)==(923,booking_id)
+    second=await repo.submit_deposit(booking_id,923,"telebirr",proof_file_id="file-second",max_attempts=2)
+    assert isinstance(second,int)
+    assert await repo.decide_deposit(second,823,False)==(923,booking_id)
+    assert await repo.submit_deposit(booking_id,923,"telebirr",proof_file_id="file-third",max_attempts=2)=="attempt_limit"
 
 async def test_expired_unpaid_booking_releases_slot_but_verification_does_not(repo):
     def payload(user_id,slot):
@@ -218,7 +264,7 @@ async def test_team_cancellation_marks_refund_due_but_client_cancellation_keeps_
               "area":"Bole","slot_id":slot,"slot_label":"test time","slot_starts_at":start,"phone":"+251911111121","price":500}
         bid,_=await repo.create_booking(data,capacity=3,deposit_amount=100)
         pid=await repo.submit_deposit(bid,user_id,"telebirr",reference)
-        await repo.decide_deposit(pid,814,True)
+        await repo.decide_deposit(pid,814,True,reference=f"ACCOUNT-{reference}")
         return bid
     team_cancelled=await paid_booking(906,"refund-slot-1","DEP-REFUND-1")
     client_cancelled=await paid_booking(907,"refund-slot-2","DEP-REFUND-2")
@@ -237,7 +283,7 @@ async def test_reschedule_once_keeps_deposit_clears_worker_and_enforces_24_hours
         "phone":"+251911111122","price":500}
     booking_id,_=await repo.create_booking(payload,capacity=3,deposit_amount=100)
     deposit_id=await repo.submit_deposit(booking_id,908,"bank","DEP-RESCHEDULE")
-    await repo.decide_deposit(deposit_id,817,True)
+    await repo.decide_deposit(deposit_id,817,True,reference="ACCOUNT-RESCHEDULE")
     assert await repo.claim(booking_id,818,"Worker")
     result=await repo.reschedule_booking(booking_id,908,"old-reschedule-slot",old_start,"new-reschedule-slot","new time",
         datetime.now(timezone.utc)+timedelta(days=4),3,24)

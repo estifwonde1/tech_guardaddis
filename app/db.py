@@ -125,20 +125,25 @@ class Repository:
                     await c.execute("UPDATE payments SET refund_status='due' WHERE booking_id=$1 AND status='verified' AND refund_status='none'",booking_id)
                 return row is not None
 
-    async def submit_deposit(self, booking_id: int, user_id: int, method: str, reference: str) -> int | str:
+    async def submit_deposit(self, booking_id: int, user_id: int, method: str, reference: str | None = None,
+                             proof_file_id: str | None = None, max_attempts: int = 3) -> int | str:
         if method not in {"telebirr","bank"}: return "invalid_method"
-        reference=reference.strip()
-        if not reference or len(reference)>128: return "reference_required"
+        reference=(reference or "").strip() or None
+        proof_file_id=(proof_file_id or "").strip() or None
+        if reference and len(reference)>128: return "reference_invalid"
+        if reference is None and proof_file_id is None: return "proof_required"
         async with self.pool.acquire() as c:
             async with c.transaction():
                 booking=await c.fetchrow("SELECT id,user_id,status,deposit_required,deposit_deadline,now() AS db_now FROM bookings WHERE id=$1 FOR UPDATE",booking_id)
                 if not booking or booking["user_id"]!=user_id: return "not_allowed"
                 if booking["status"]!="awaiting_deposit" or not booking["deposit_deadline"] or booking["deposit_deadline"]<=booking["db_now"]: return "expired"
-                row=await c.fetchrow("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,status)
-                    VALUES($1,'deposit',$2,$3,$4,'pending') ON CONFLICT DO NOTHING RETURNING id""",
-                    booking_id,booking["deposit_required"],method,reference)
+                attempts=await c.fetchval("SELECT COUNT(*) FROM payments WHERE booking_id=$1 AND payment_type='deposit'",booking_id)
+                if attempts>=max_attempts: return "attempt_limit"
+                row=await c.fetchrow("""INSERT INTO payments(booking_id,payment_type,amount,method,reference,proof_file_id,status)
+                    VALUES($1,'deposit',$2,$3,$4,$5,'pending') ON CONFLICT DO NOTHING RETURNING id""",
+                    booking_id,booking["deposit_required"],method,reference,proof_file_id)
                 if row is None: return "reference_used"
-                await c.execute("UPDATE bookings SET status='awaiting_verification',updated_at=now() WHERE id=$1",booking_id)
+                await c.execute("UPDATE bookings SET status='awaiting_verification',deposit_deadline=NULL,updated_at=now() WHERE id=$1",booking_id)
                 return row["id"]
 
     async def deposit_waiting(self, booking_id: int, user_id: int) -> int | None:
@@ -147,19 +152,33 @@ class Repository:
                 AND deposit_deadline>now()""",booking_id,user_id)
         return row["deposit_required"] if row else None
 
-    async def decide_deposit(self, payment_id: int, worker_id: int, accepted: bool, hold_minutes: int = 60) -> tuple[int,int] | str:
+    async def pending_deposit(self, payment_id: int):
         async with self.pool.acquire() as c:
-            async with c.transaction():
-                row=await c.fetchrow("""SELECT p.booking_id,p.status,b.user_id,b.status AS booking_status
-                    FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE p.id=$1 FOR UPDATE OF p,b""",payment_id)
-                if not row or row["status"]!="pending" or row["booking_status"]!="awaiting_verification": return "not_pending"
-                if accepted:
-                    await c.execute("UPDATE payments SET status='verified',worker_id=$2,paid_at=now(),processed_at=now() WHERE id=$1",payment_id,worker_id)
-                    await c.execute("UPDATE bookings SET status='pending',deposit_deadline=NULL,updated_at=now() WHERE id=$1",row["booking_id"])
-                else:
-                    await c.execute("UPDATE payments SET status='rejected',worker_id=$2,processed_at=now() WHERE id=$1",payment_id,worker_id)
-                    await c.execute("UPDATE bookings SET status='awaiting_deposit',deposit_deadline=now()+make_interval(mins=>$2),updated_at=now() WHERE id=$1",row["booking_id"],hold_minutes)
-                return row["user_id"],row["booking_id"]
+            return await c.fetchrow("""SELECT p.id,p.amount,p.method,p.reference,p.proof_file_id,
+                    b.id AS booking_id,b.user_id,b.status AS booking_status
+                FROM payments p JOIN bookings b ON b.id=p.booking_id
+                WHERE p.id=$1 AND p.payment_type='deposit' AND p.status='pending'
+                  AND b.status='awaiting_verification'""",payment_id)
+
+    async def decide_deposit(self, payment_id: int, worker_id: int, accepted: bool,
+                             hold_minutes: int = 60, reference: str | None = None) -> tuple[int,int] | str:
+        reference=(reference or "").strip() or None
+        if accepted and (reference is None or len(reference)>128): return "reference_required"
+        try:
+            async with self.pool.acquire() as c:
+                async with c.transaction():
+                    row=await c.fetchrow("""SELECT p.booking_id,p.status,b.user_id,b.status AS booking_status
+                        FROM payments p JOIN bookings b ON b.id=p.booking_id WHERE p.id=$1 FOR UPDATE OF p,b""",payment_id)
+                    if not row or row["status"]!="pending" or row["booking_status"]!="awaiting_verification": return "not_pending"
+                    if accepted:
+                        await c.execute("UPDATE payments SET reference=$3,status='verified',worker_id=$2,paid_at=now(),processed_at=now() WHERE id=$1",payment_id,worker_id,reference)
+                        await c.execute("UPDATE bookings SET status='pending',deposit_deadline=NULL,updated_at=now() WHERE id=$1",row["booking_id"])
+                    else:
+                        await c.execute("UPDATE payments SET status='rejected',worker_id=$2,processed_at=now() WHERE id=$1",payment_id,worker_id)
+                        await c.execute("UPDATE bookings SET status='awaiting_deposit',deposit_deadline=now()+make_interval(mins=>$2),updated_at=now() WHERE id=$1",row["booking_id"],hold_minutes)
+                    return row["user_id"],row["booking_id"]
+        except asyncpg.UniqueViolationError:
+            return "reference_used"
 
     async def expire_unpaid_bookings(self) -> list[asyncpg.Record]:
         async with self.pool.acquire() as c:

@@ -27,6 +27,7 @@ class Settings:
     prices: dict[str, int]
     deposit_amounts: dict[str, int]
     deposit_hold_minutes: int
+    deposit_max_attempts: int
     reschedule_min_hours: int
     payment_accounts: dict[str, str]
     areas: list[str]
@@ -47,6 +48,7 @@ class Settings:
         prices={str(k): int(v) for k, v in raw["prices"].items()}
         deposit_amounts={str(k): int(v) for k, v in raw.get("deposit_amounts", {}).items()}
         deposit_hold_minutes=int(raw.get("deposit_hold_minutes",60))
+        deposit_max_attempts=int(raw.get("deposit_max_attempts",3))
         reschedule_min_hours=int(raw.get("reschedule_min_hours",24))
         reminder_raw=raw.get("reminders",{})
         reminders=ReminderTiming(
@@ -62,8 +64,8 @@ class Settings:
             raise ValueError("prices must include non-negative check_device_single, check_device_package, and shop_with_me values")
         if not {"single","package","shop_with_me"}.issubset(deposit_amounts) or any(amount < 0 for amount in deposit_amounts.values()):
             raise ValueError("deposit_amounts must include non-negative single, package, and shop_with_me values")
-        if deposit_hold_minutes<1 or reschedule_min_hours<1:
-            raise ValueError("deposit and reschedule times must be positive")
+        if deposit_hold_minutes<1 or deposit_max_attempts<1 or reschedule_min_hours<1:
+            raise ValueError("deposit and reschedule settings must be positive")
         if reminders.min_days_ahead<1 or reminders.hours_before<=reschedule_min_hours or reminders.poll_seconds<1:
             raise ValueError("reminder timings must be positive and the advance reminder must precede the reschedule cutoff")
         if not {"telebirr_name","telebirr_number","bank_name","bank_account","bank_account_name"}.issubset(payment_accounts):
@@ -74,7 +76,7 @@ class Settings:
             raise ValueError("time_slots must contain unique IDs")
         if any(not slot.id or not slot.time for slot in time_slots):
             raise ValueError("each time slot needs a non-empty id and time")
-        return cls(prices,deposit_amounts,deposit_hold_minutes,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead,reminders)
+        return cls(prices,deposit_amounts,deposit_hold_minutes,deposit_max_attempts,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead,reminders)
 
     def upcoming_slots(self, today: date | None = None) -> list[Slot]:
         start = today or datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()
