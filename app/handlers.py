@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import re
@@ -12,7 +12,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
                            KeyboardButton, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove)
 from aiogram.exceptions import TelegramAPIError
-from .config import Settings
+from .config import Settings, Slot
 from .db import Repository
 from .i18n import tr
 
@@ -23,13 +23,13 @@ def localized_labels(*keys: str, aliases: tuple[str, ...] = ()) -> list[str]:
     return list(dict.fromkeys([*labels,*aliases]))
 
 class BookingFlow(StatesGroup):
-    device = State(); package = State(); area = State(); other_area = State(); weekday = State(); date = State(); slot = State(); phone = State(); summary = State()
+    device = State(); package = State(); area = State(); other_area = State(); date = State(); slot = State(); phone = State(); summary = State()
 class QuestionFlow(StatesGroup): question = State()
 class RatingFlow(StatesGroup): stars = State(); comment = State()
 class TeamPayment(StatesGroup): reference = State()
 class TeamDeposit(StatesGroup): reference = State()
 class DepositFlow(StatesGroup): submission = State()
-class RescheduleFlow(StatesGroup): weekday = State(); date = State(); slot = State()
+class RescheduleFlow(StatesGroup): date = State(); slot = State()
 
 DEVICES = ("phone", "laptop", "tablet")
 
@@ -72,15 +72,54 @@ def format_date(date_value: str, lang: str) -> str:
     weekday=tr(lang,"weekday_"+day.strftime("%A").lower())
     if lang=="am":
         year,month,month_day=ethiopian_calendar_date(day)
-        return tr(lang,"date_format",weekday=weekday,month=tr(lang,f"ethiopian_month_{month}"),day=month_day,day_ordinal=ordinal_day(month_day),year=year)
+        return tr(lang,"date_format",weekday=weekday,month=tr(lang,f"ethiopian_month_{month}"),day=month_day,day_ordinal=ordinal_day(month_day),year=year,gregorian_date=day.isoformat())
     return tr(lang,"date_format",weekday=weekday,month=tr(lang,"month_"+day.strftime("%B").lower()),day=day.day,day_ordinal=ordinal_day(day.day),year=day.year)
 
 def format_local_time(time_value: str, lang: str) -> str:
-    twelve_hour=datetime.strptime(time_value,"%H:%M").strftime("%I:%M %p").lstrip("0")
-    return tr(lang,"local_time",time=twelve_hour)
+    international=datetime.strptime(time_value,"%H:%M")
+    if lang!="am":
+        return tr("en","local_time",time=international.strftime("%H:%M"))
+    ethiopian_hour=(international.hour-6)%12 or 12
+    if 6<=international.hour<12: period="ethiopian_morning"
+    elif 12<=international.hour<18: period="ethiopian_afternoon"
+    elif international.hour>=18: period="ethiopian_evening"
+    else: period="ethiopian_night"
+    ethiopian_time=f"{ethiopian_hour}:{international.minute:02d}"
+    return tr("am","ethiopian_time_format",time=ethiopian_time,period=tr("am",period),international=international.strftime("%H:%M"))
 
 def format_slot(slot, lang: str) -> str:
     return tr(lang,"slot_format",date=format_date(slot.date,lang),time=format_local_time(slot.time,lang))
+
+def format_slot_id(slot_id: str, lang: str, settings: Settings) -> str:
+    try:
+        day_text,template_id=slot_id[:10],slot_id[11:]
+        template=next(item for item in settings.time_slots if item.id==template_id)
+        return format_slot(Slot(id=slot_id,date=day_text,time=template.time),lang)
+    except (ValueError,StopIteration):
+        return ""
+
+def format_booking_slot(row, lang: str, settings: Settings) -> str:
+    try: slot_id=row["slot_id"]
+    except (KeyError,TypeError): slot_id=None
+    if slot_id:
+        formatted=format_slot_id(slot_id,lang,settings)
+        if formatted: return formatted
+    try: return row["slot_label"]
+    except (KeyError,TypeError): return ""
+
+def date_page_slice(slots, page: int, page_size: int = 7) -> tuple[list[str], int, bool]:
+    days=sorted({slot.date for slot in slots})
+    last_page=max(0,(len(days)-1)//page_size)
+    page=min(max(page,0),last_page)
+    start=page*page_size
+    return days[start:start+page_size],page,start+page_size<len(days)
+
+def date_button_label(day_text: str, lang: str, today: date | None = None) -> str:
+    label=format_date(day_text,lang)
+    local_today=today or datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()
+    if date.fromisoformat(day_text)==local_today+timedelta(days=1):
+        return tr(lang,"tomorrow_marker",date=label)
+    return label
 def menu_kb(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text=tr(lang,"menu_check_device")), KeyboardButton(text=tr(lang,"menu_shop_with_me"))],
@@ -107,7 +146,9 @@ def booking_summary(lang: str, data: dict, settings: Settings) -> str:
     service=tr(lang,data["service"]); device=tr(lang,data["device_type"])
     plan=data.get("device_plan","single")
     price=settings.prices[f"check_device_{plan}"] if data["service"]=="check_device" else settings.prices["shop_with_me"]
-    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=data["slot_label"],phone=data["phone"],price=price)
+    slot=format_slot_id(data["slot_id"],lang,settings) if data.get("slot_id") else ""
+    if not slot: slot=data["slot_label"]
+    text=tr(lang,"summary",service=service,device=device,area=data["area"],slot=slot,phone=data["phone"],price=price)
     if data["service"]=="check_device":
         text += "\n" + tr(lang,"check_terms",plan=tr(lang,f"plan_{plan}"))
     deposit_key=plan if data["service"]=="check_device" else "shop_with_me"
@@ -132,14 +173,14 @@ def slot_start_from_id(slot_id: str, settings: Settings) -> datetime | None:
         return datetime.combine(date.fromisoformat(date_text),datetime.strptime(start_text,"%H:%M").time(),ZoneInfo("Africa/Addis_Ababa"))
     except (ValueError,StopIteration): return None
 
-def team_booking_text(row) -> str:
+def team_booking_text(row, settings: Settings) -> str:
     lang="en"
     option_line=tr(lang,"team_option_line",option=tr(lang,f"plan_{row['device_plan']}")) if row["service"]=="check_device" else ""
-    return tr(lang,"team_new_booking",id=row["id"],name=clean_single_line(row["display_name"] or "Client"),user_id=row["user_id"],service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,area=clean_single_line(row["area"]),slot=row["slot_label"],phone=row["phone"],price=row["price"])
+    return tr(lang,"team_new_booking",id=row["id"],name=clean_single_line(row["display_name"] or "Client"),user_id=row["user_id"],service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,area=clean_single_line(row["area"]),slot=format_booking_slot(row,lang,settings),phone=row["phone"],price=row["price"])
 
-async def send_team_claim(bot,team_id: int,booking) -> None:
+async def send_team_claim(bot,team_id: int,booking,settings: Settings) -> None:
     kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("en","take_it"),callback_data=f"claim:{booking['id']}")]])
-    await bot.send_message(team_id,team_booking_text(booking),reply_markup=kb)
+    await bot.send_message(team_id,team_booking_text(booking,settings),reply_markup=kb)
 
 def deposit_verification_kb(payment_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("en","verify_deposit"),callback_data=f"deposit:{payment_id}:verify"),InlineKeyboardButton(text=tr("en","reject_deposit"),callback_data=f"deposit:{payment_id}:reject")]])
@@ -230,39 +271,27 @@ async def pick_area(call: CallbackQuery,state: FSMContext,repo: Repository,setti
         await call.message.edit_text(tr(lang,"type_area"),reply_markup=nav_kb(lang)); await call.answer(); return
     try: area=settings.areas[int(value)]
     except (ValueError,IndexError): return await call.answer()
-    await state.update_data(area=area); await show_weekdays(call.message,state,repo,settings,lang,edit=True); await call.answer()
+    await state.update_data(area=area); await show_booking_dates(call.message,state,repo,settings,lang); await call.answer()
 
 async def free_slots(repo: Repository, settings: Settings):
     slots=settings.upcoming_slots()
     free=await repo.free_slots([s.id for s in slots],settings.capacity_per_slot)
     return [s for s in slots if s.id in free]
 
-async def show_weekdays(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,edit: bool=False):
+async def show_booking_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,
+                             page: int=0,edit: bool=False):
     choices=await free_slots(repo,settings)
-    weekdays=sorted({date.fromisoformat(s.date).weekday() for s in choices})
-    if not weekdays:
-        await state.clear()
-        if edit: await message.edit_text(tr(lang,"no_slots"))
-        else: await message.answer(tr(lang,"no_slots"),reply_markup=menu_kb(lang))
-        return
-    await state.set_state(BookingFlow.weekday)
-    rows=[[InlineKeyboardButton(text=tr(lang,"weekday_"+date(2024,1,1+day).strftime("%A").lower()),callback_data=f"weekday:{day}")] for day in weekdays]
-    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
-    method=message.edit_text if edit else message.answer
-    await method(tr(lang,"choose_weekday"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
-
-async def show_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,weekday: int,edit: bool=False):
-    choices=await free_slots(repo,settings)
-    dates=sorted({s.date for s in choices if date.fromisoformat(s.date).weekday()==weekday})
+    dates,page,has_more=date_page_slice(choices,page)
     if not dates:
-        await state.update_data(weekday=weekday)
-        await state.set_state(BookingFlow.date)
+        await state.clear()
         method=message.edit_text if edit else message.answer
-        await method(tr(lang,"no_slots"),reply_markup=nav_kb(lang))
+        await method(tr(lang,"no_slots"),reply_markup=menu_kb(lang))
         return
-    await state.update_data(weekday=weekday)
+    await state.update_data(date_page=page)
     await state.set_state(BookingFlow.date)
-    rows=[[InlineKeyboardButton(text=format_date(day,lang),callback_data=f"date:{day}")] for day in dates]
+    rows=[[InlineKeyboardButton(text=date_button_label(day,lang),callback_data=f"date:{day}")] for day in dates]
+    if has_more:
+        rows.append([InlineKeyboardButton(text=tr(lang,"more_days"),callback_data=f"datepage:{page+1}")])
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"choose_date"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -272,9 +301,8 @@ async def show_times(message: Message,state: FSMContext,repo: Repository,setting
     choices=[s for s in choices if s.date==date_value]
     if not choices:
         await state.update_data(selected_date=date_value)
-        await state.set_state(BookingFlow.slot)
-        method=message.edit_text if edit else message.answer
-        await method(tr(lang,"no_slots"),reply_markup=nav_kb(lang))
+        page=int((await state.get_data()).get("date_page",0))
+        await show_booking_dates(message,state,repo,settings,lang,page,edit)
         return
     await state.update_data(selected_date=date_value)
     await state.set_state(BookingFlow.slot)
@@ -283,13 +311,13 @@ async def show_times(message: Message,state: FSMContext,repo: Repository,setting
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"choose_time",date=format_date(date_value,lang)),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
-@router.callback_query(F.data.startswith("weekday:"),BookingFlow.weekday)
-async def pick_weekday(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
-    try: weekday=int(call.data.split(":",1)[1])
+@router.callback_query(F.data.startswith("datepage:"),BookingFlow.date)
+async def booking_date_page(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    try: page=int(call.data.split(":",1)[1])
     except ValueError: return await call.answer()
-    if weekday not in range(7): return await call.answer()
+    if page<0: return await call.answer()
     lang=await lang_for(call.from_user.id,repo)
-    await show_dates(call.message,state,repo,settings,lang,weekday,edit=True)
+    await show_booking_dates(call.message,state,repo,settings,lang,page,edit=True)
     await call.answer()
 
 @router.callback_query(F.data.startswith("date:"),BookingFlow.date)
@@ -307,7 +335,7 @@ async def typed_area(message: Message,state: FSMContext,repo: Repository,setting
     if not area or len(area)>120:
         return await message.answer(tr(await lang_for(message.from_user.id,repo),"invalid"))
     await state.update_data(area=area); lang=await lang_for(message.from_user.id,repo)
-    await show_weekdays(message,state,repo,settings,lang)
+    await show_booking_dates(message,state,repo,settings,lang)
 
 @router.callback_query(F.data.startswith("slot:"),BookingFlow.slot)
 async def pick_slot(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
@@ -423,7 +451,7 @@ async def save_deposit_submission(message: Message,state: FSMContext,repo: Repos
         return await message.answer(tr(lang,"deposit_sent_no_team"),reply_markup=menu_kb(lang))
     booking=await repo.get_booking(data["booking_id"])
     reference_line=tr("en","deposit_client_reference_line",reference=reference)+"\n" if reference else ""
-    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],phone=clean_single_line(booking["phone"] or "-",32),amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference_line=reference_line,service=tr("en",booking["service"]),slot=booking["slot_label"])
+    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],phone=clean_single_line(booking.get("phone") or "-",32),amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference_line=reference_line,service=tr("en",booking["service"]),slot=format_booking_slot(booking,"en",settings))
     try:
         if proof_file_id:
             await message.bot.copy_message(chat_id=team_id,from_chat_id=message.chat.id,message_id=message.message_id,
@@ -548,15 +576,18 @@ async def back_cb(call: CallbackQuery,state: FSMContext,repo: Repository,setting
         rows.append([InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")])
         rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
         await call.message.edit_text(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
-    elif current==BookingFlow.weekday.state:
-        await state.set_state(BookingFlow.area)
-        rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
-        rows += [[InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]]
-        await call.message.edit_text(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     elif current==BookingFlow.date.state:
-        await show_weekdays(call.message,state,repo,settings,lang,edit=True)
+        page=int(data.get("date_page",0))
+        if page>0:
+            await show_booking_dates(call.message,state,repo,settings,lang,page-1,edit=True)
+        else:
+            await state.set_state(BookingFlow.area)
+            rows=[[InlineKeyboardButton(text=a,callback_data=f"area:{i}")] for i,a in enumerate(settings.areas)]
+            rows.append([InlineKeyboardButton(text=tr(lang,"other"),callback_data="area:other")])
+            rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+            await call.message.edit_text(tr(lang,"choose_area"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     elif current==BookingFlow.slot.state:
-        await show_dates(call.message,state,repo,settings,lang,int(data.get("weekday",0)),edit=True)
+        await show_booking_dates(call.message,state,repo,settings,lang,int(data.get("date_page",0)),edit=True)
     elif current==BookingFlow.phone.state:
         await state.set_state(BookingFlow.slot); await show_times(call.message,state,repo,settings,lang,data["selected_date"])
     elif current==BookingFlow.summary.state:
@@ -576,33 +607,26 @@ async def reschedule_open_slots(repo: Repository,settings: Settings,state: FSMCo
     data=await state.get_data()
     return [slot for slot in await free_slots(repo,settings) if slot.id!=data["old_slot_id"]]
 
-async def show_reschedule_weekdays(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,edit: bool=False):
-    slots=await reschedule_open_slots(repo,settings)
-    weekdays=sorted({date.fromisoformat(slot.date).weekday() for slot in slots})
-    if not weekdays:
+async def show_reschedule_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,
+                                page: int=0,edit: bool=False):
+    slots=await reschedule_open_slots(repo,settings,state)
+    dates,page,has_more=date_page_slice(slots,page)
+    if not dates:
         method=message.edit_text if edit else message.answer
         return await method(tr(lang,"no_slots"),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]]))
-    await state.set_state(RescheduleFlow.weekday)
-    rows=[[InlineKeyboardButton(text=tr(lang,"weekday_"+date(2024,1,1+day).strftime("%A").lower()),callback_data=f"rsweekday:{day}")] for day in weekdays]
-    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="rsback:booking"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
-    method=message.edit_text if edit else message.answer
-    await method(tr(lang,"reschedule_choose_day"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
-
-async def show_reschedule_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,weekday: int,edit: bool=True):
-    slots=await reschedule_open_slots(repo,settings)
-    dates=sorted({slot.date for slot in slots if date.fromisoformat(slot.date).weekday()==weekday})
-    if not dates:
-        await show_reschedule_weekdays(message,state,repo,settings,lang,edit); return
-    await state.update_data(reschedule_weekday=weekday); await state.set_state(RescheduleFlow.date)
-    rows=[[InlineKeyboardButton(text=format_date(day,lang),callback_data=f"rsdate:{day}")] for day in dates]
-    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="rsback:week"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
+    await state.update_data(reschedule_date_page=page); await state.set_state(RescheduleFlow.date)
+    rows=[[InlineKeyboardButton(text=date_button_label(day,lang),callback_data=f"rsdate:{day}")] for day in dates]
+    if has_more:
+        rows.append([InlineKeyboardButton(text=tr(lang,"more_days"),callback_data=f"rsdatepage:{page+1}")])
+    back_target="previous" if page>0 else "booking"
+    rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data=f"rsback:{back_target}"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"reschedule_choose_date"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def show_reschedule_times(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,date_value: str,edit: bool=True):
-    slots=[slot for slot in await reschedule_open_slots(repo,settings) if slot.date==date_value]
+    slots=[slot for slot in await reschedule_open_slots(repo,settings,state) if slot.date==date_value]
     if not slots:
-        await show_reschedule_dates(message,state,repo,settings,lang,int((await state.get_data()).get("reschedule_weekday",0)),edit); return
+        await show_reschedule_dates(message,state,repo,settings,lang,int((await state.get_data()).get("reschedule_date_page",0)),edit); return
     await state.update_data(reschedule_date=date_value); await state.set_state(RescheduleFlow.slot)
     rows=[[InlineKeyboardButton(text=format_local_time(slot.time,lang),callback_data=f"rsslot:{slot.id}")] for slot in slots]
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="rsback:date"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
@@ -620,14 +644,15 @@ async def begin_reschedule(call: CallbackQuery,state: FSMContext,repo: Repositor
     if not old_start or not await repo.can_reschedule(bid,call.from_user.id,old_start,settings.reschedule_min_hours):
         return await call.answer(tr(lang,"reschedule_not_allowed"),show_alert=True)
     await state.clear(); await state.update_data(reschedule_booking_id=bid,old_slot_id=row["slot_id"],old_start=old_start.isoformat())
-    await show_reschedule_weekdays(call.message,state,repo,settings,lang,edit=False); await call.answer()
+    await show_reschedule_dates(call.message,state,repo,settings,lang); await call.answer()
 
-@router.callback_query(F.data.startswith("rsweekday:"),RescheduleFlow.weekday)
-async def reschedule_weekday(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
-    try: weekday=int(call.data.split(":",1)[1])
+@router.callback_query(F.data.startswith("rsdatepage:"),RescheduleFlow.date)
+async def reschedule_date_page(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
+    try: page=int(call.data.split(":",1)[1])
     except ValueError: return await call.answer()
-    if weekday not in range(7): return await call.answer()
-    await show_reschedule_dates(call.message,state,repo,settings,await lang_for(call.from_user.id,repo),weekday); await call.answer()
+    if page<0: return await call.answer()
+    await show_reschedule_dates(call.message,state,repo,settings,await lang_for(call.from_user.id,repo),page,edit=True)
+    await call.answer()
 
 @router.callback_query(F.data.startswith("rsdate:"),RescheduleFlow.date)
 async def reschedule_date(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
@@ -640,11 +665,14 @@ async def reschedule_date(call: CallbackQuery,state: FSMContext,repo: Repository
 async def reschedule_back(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
     target=call.data.split(":",1)[1]; lang=await lang_for(call.from_user.id,repo); data=await state.get_data()
     current=await state.get_state()
-    if target=="booking" and current==RescheduleFlow.weekday.state:
+    if target=="booking" and current==RescheduleFlow.date.state:
         await state.clear(); await call.message.answer(tr(lang,"reschedule_cancelled")); await call.answer(); return
     if current not in {RescheduleFlow.date.state,RescheduleFlow.slot.state}: return await call.answer()
-    if target=="week": await show_reschedule_weekdays(call.message,state,repo,settings,lang,edit=True)
-    else: await show_reschedule_dates(call.message,state,repo,settings,lang,int(data.get("reschedule_weekday",0)),edit=True)
+    page=int(data.get("reschedule_date_page",0))
+    if current==RescheduleFlow.slot.state:
+        await show_reschedule_dates(call.message,state,repo,settings,lang,page,edit=True)
+    elif target=="previous":
+        await show_reschedule_dates(call.message,state,repo,settings,lang,max(0,page-1),edit=True)
     await call.answer()
 
 @router.callback_query(F.data.startswith("rsslot:"),RescheduleFlow.slot)
@@ -662,7 +690,7 @@ async def reschedule_slot(call: CallbackQuery,state: FSMContext,repo: Repository
     await call.message.answer(tr(lang,"reschedule_success",slot=format_slot(slot,lang)),reply_markup=menu_kb(lang))
     booking=await repo.get_booking(data["reschedule_booking_id"])
     if team_id is not None:
-        try: await send_team_claim(call.bot,team_id,booking)
+        try: await send_team_claim(call.bot,team_id,booking,settings)
         except TelegramAPIError: await call.message.answer(tr(lang,"reschedule_team_failed"))
     else: await call.message.answer(tr(lang,"reschedule_team_failed"))
     await call.answer()
@@ -857,7 +885,7 @@ async def my_booking(message: Message,repo: Repository,settings: Settings):
         option_line=tr(lang,"booking_option_line",option=tr(lang,f"plan_{row['device_plan']}"))+"\n" if row["service"]=="check_device" else ""
         refund_line=tr(lang,"refund_due_line",amount=await repo.refund_amount_due(row["id"]))+"\n" if row["status"]=="cancelled" and await repo.refund_amount_due(row["id"]) else ""
         active_marker="🟢 " if row["status"] in {"awaiting_deposit","awaiting_verification","pending","assigned"} else ""
-        parts.append(tr(lang,"booking_status",active_marker=active_marker,id=row["id"],status=tr(lang,"status_"+row["status"]),service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,refund_line=refund_line,area=row["area"],slot=row["slot_label"],price=row["price"]))
+        parts.append(tr(lang,"booking_status",active_marker=active_marker,id=row["id"],status=tr(lang,"status_"+row["status"]),service=tr(lang,row["service"]),device=tr(lang,row["device_type"]),option_line=option_line,refund_line=refund_line,area=row["area"],slot=format_booking_slot(row,lang,settings),price=row["price"]))
         if row["status"] in ("awaiting_deposit","awaiting_verification","pending","assigned"):
             buttons.append([InlineKeyboardButton(text=tr(lang,"cancel_booking")+f" #{row['id']}",callback_data=f"mycancel:{row['id']}")])
         if row["status"]=="awaiting_deposit":

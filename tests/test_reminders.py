@@ -92,7 +92,7 @@ async def test_48_hour_reminder_has_details_and_reschedule_button_and_survives_r
     assert "Bole" in message["text"]
     assert ("Balance due: 500 ETB" in message["text"] if language == "en"
             else "ቀሪ ክፍያ፦ 500 ብር" in message["text"])
-    assert "(LT)" in message["text"]  # The slot label is rendered in Ethiopia local time.
+    assert ("(LT)" in message["text"] if language == "en" else " LT)" in message["text"])
     assert message["reply_markup"].inline_keyboard[0][0].callback_data == f"reschedule:{booking_id}"
 
     restarted_bot = FakeBot()

@@ -4,9 +4,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config import Settings
-from app.handlers import (begin_device, booking_summary, clean_single_line, is_team_worker,
+from app.handlers import (begin_device, booking_summary, clean_single_line, date_button_label, date_page_slice,
+                          ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
+                          format_slot_id, is_team_worker,
                           language_command, language_kb, language_menu_button, menu_kb,
                           nav_kb, normalize_phone, set_language, stale_callback, stale_message, stats_command,
+                          show_booking_dates,
                           deposit_submission_from_message, save_deposit_submission,
                           deposit_needs_screenshot, verify_or_reject_deposit, TeamDeposit)
 from app.i18n import tr
@@ -39,6 +42,80 @@ def test_phone_error_text_is_bilingual_and_asks_for_ethiopian_number():
     assert "Ethiopian mobile number starting with 09 or 07" in tr("en", "phone_invalid")
     assert "09" in tr("am", "phone_invalid") and "07" in tr("am", "phone_invalid")
     assert "ይጻፉ" in tr("am", "phone_invalid")
+
+
+@pytest.mark.parametrize("gregorian,expected", [
+    ("2024-09-11", (2017, 1, 1)),  # Ethiopian New Year
+    ("2023-09-12", (2016, 1, 1)),
+    ("2023-09-11", (2015, 13, 6)),  # leap-year Pagume
+    ("2024-09-10", (2016, 13, 5)),  # non-leap Pagume
+])
+def test_ethiopian_calendar_new_year_pagume_and_leap_years(gregorian, expected):
+    from datetime import date
+    assert ethiopian_calendar_date(date.fromisoformat(gregorian)) == expected
+
+
+def test_english_and_amharic_date_and_clock_formats():
+    assert format_date("2024-09-11", "en") == "Wednesday, September 11th, 2024"
+    am_date = format_date("2024-09-11", "am")
+    assert "መስከረም 1" in am_date and "2017 ዓ/ም" in am_date and "(2024-09-11)" in am_date
+    assert format_local_time("09:00", "en") == "09:00 (LT)"
+    assert format_local_time("09:00", "am") == "3:00 ጠዋት (09:00 LT)"
+    assert format_local_time("13:00", "am") == "7:00 ከሰዓት (13:00 LT)"
+
+
+def test_date_picker_pages_seven_available_dates_and_marks_tomorrow():
+    from datetime import date, timedelta
+    from app.config import Slot
+    today = date(2027, 1, 1)
+    slots = [Slot(f"{(today + timedelta(days=day)).isoformat()}-am",
+                  (today + timedelta(days=day)).isoformat(), "09:00") for day in range(1, 12)]
+    # Fully booked days are absent from the available-slots input.
+    slots = [slot for slot in slots if slot.date != "2027-01-02"]
+    first, page, has_more = date_page_slice(slots, 0)
+    second, next_page, has_next = date_page_slice(slots, 1)
+    assert len(first) == 7 and page == 0 and has_more
+    assert len(second) == 3 and next_page == 1 and not has_next
+    assert "⭐ Tomorrow" in date_button_label("2027-01-02", "en", today)
+    assert "⭐ ነገ" in date_button_label("2027-01-02", "am", today)
+
+
+@pytest.mark.asyncio
+async def test_booking_date_screen_shows_seven_available_days_and_more_button():
+    from datetime import date, timedelta
+    from app.config import Slot
+    today = date(2027, 1, 1)
+    slots = [Slot(f"{(today + timedelta(days=day)).isoformat()}-am",
+                  (today + timedelta(days=day)).isoformat(), "09:00") for day in range(1, 12)]
+    full_day = "2027-01-03"
+    available_ids = {slot.id for slot in slots if slot.date != full_day}
+    settings = SimpleNamespace(upcoming_slots=lambda: slots, capacity_per_slot=3)
+    repo = SimpleNamespace(free_slots=AsyncMock(return_value=available_ids))
+    state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+    message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock())
+
+    await show_booking_dates(message, state, repo, settings, "en")
+
+    assert message.answer.await_args.args[0] == tr("en", "choose_date")
+    rows = message.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    date_callbacks = [row[0].callback_data for row in rows if row[0].callback_data.startswith("date:")]
+    assert len(date_callbacks) == 7
+    assert all(full_day not in callback for callback in date_callbacks)
+    assert any(row[0].callback_data == "datepage:1" for row in rows)
+    assert rows[-1][0].callback_data == "flow:back"
+    assert rows[-1][1].callback_data == "flow:cancel"
+
+
+def test_slot_format_is_shared_by_summaries_booking_history_and_team():
+    settings = Settings.load("config.json")
+    slot_id = "2024-09-11-am"
+    english = format_slot_id(slot_id, "en", settings)
+    amharic = format_slot_id(slot_id, "am", settings)
+    row = {"slot_id": slot_id, "slot_label": "old saved format"}
+    assert format_booking_slot(row, "en", settings) == english
+    assert format_booking_slot(row, "am", settings) == amharic
+    assert "09:00 (LT)" in english
+    assert "(2024-09-11)" in amharic and "09:00 LT" in amharic
 
 
 def test_single_line_text_removes_controls_and_collapses_newlines():
@@ -176,12 +253,22 @@ async def test_stale_callback_is_answered_and_asks_user_to_restart():
 
 @pytest.mark.asyncio
 async def test_message_after_restart_asks_user_to_start_again():
-    state = SimpleNamespace(clear=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock(), get_state=AsyncMock(return_value=None))
     message = SimpleNamespace(from_user=SimpleNamespace(id=89), answer=AsyncMock())
     repo = SimpleNamespace(language=AsyncMock(return_value="am"))
     await stale_message(message, state, repo)
     state.clear.assert_awaited_once()
     assert "/start" in message.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_message_keeps_active_session():
+    state = SimpleNamespace(clear=AsyncMock(), get_state=AsyncMock(return_value="BookingFlow:date"))
+    message = SimpleNamespace(from_user=SimpleNamespace(id=90), answer=AsyncMock())
+    repo = SimpleNamespace(language=AsyncMock(return_value="en"))
+    await stale_message(message, state, repo)
+    state.clear.assert_not_awaited()
+    message.answer.assert_awaited_once_with(tr("en", "invalid"))
 
 
 @pytest.mark.asyncio
@@ -265,7 +352,8 @@ async def test_stats_command_is_restricted_to_listed_worker_in_team_group():
 def test_check_device_summary_shows_plan_shop_and_balance(language, plan, price):
     settings = Settings.load("config.json")
     data = {"service": "check_device", "device_type": "phone", "area": "Bole",
-            "device_plan": plan, "slot_label": "Friday, Jan 2", "phone": "+251912345678"}
+            "device_plan": plan, "slot_id": "2024-09-11-am", "slot_label": "old saved format",
+            "phone": "+251912345678"}
     check_text = booking_summary(language, data, settings)
     assert tr(language, f"plan_{plan}") in check_text
     assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}")) in check_text
