@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      CI_PROJECT: techguard-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      CI_IMAGE: techguard-bot-ci:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate JSON and locale key parity
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          config = json.loads(Path("config.json").read_text(encoding="utf-8"))
+          english = json.loads(Path("app/locales/en.json").read_text(encoding="utf-8"))
+          amharic = json.loads(Path("app/locales/am.json").read_text(encoding="utf-8"))
+
+          english_only = sorted(english.keys() - amharic.keys())
+          amharic_only = sorted(amharic.keys() - english.keys())
+          if english_only or amharic_only:
+              raise SystemExit(
+                  f"Locale key mismatch: English only={english_only}; Amharic only={amharic_only}"
+              )
+          print(f"Validated config.json and {len(english)} matching locale keys.")
+          PY
+
+      - name: Create dummy Compose environment
+        run: |
+          cat > .env <<EOF
+          BOT_TOKEN=0000000000:ci-unused
+          DATABASE_URL=postgresql://ci:ci@localhost:5432/ci
+          POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+          GROUP_ID=
+          WORKER_IDS=
+          EOF
+
+      - name: Run test suite with PostgreSQL and Docker Compose
+        run: >-
+          docker compose -p "$CI_PROJECT" --profile test up --build
+          --abort-on-container-exit --exit-code-from test test
+
+      - name: Build default Docker image and check command
+        run: |
+          docker build --tag "$CI_IMAGE" .
+          command="$(docker image inspect --format '{{json .Config.Cmd}}' "$CI_IMAGE")"
+          echo "Default image command: $command"
+          if [ "$command" != '["python","-m","app"]' ]; then
+            echo "Expected the default image to start the bot with python -m app."
+            exit 1
+          fi
+          case "$command" in
+            *pytest*) echo "The default image must not run pytest."; exit 1 ;;
+          esac
+
+      - name: Show Compose logs on failure
+        if: failure()
+        run: docker compose -p "$CI_PROJECT" --profile test logs --no-color test test-db || true
+
+      - name: Clean up Compose and image
+        if: always()
+        run: |
+          docker compose -p "$CI_PROJECT" --profile test down --remove-orphans || true
+          rm -f .env
+          docker image rm "$CI_IMAGE" || true
