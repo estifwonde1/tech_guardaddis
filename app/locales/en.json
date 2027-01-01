@@ -49,7 +49,7 @@
   "claimed": "Booking #{id} assigned to {name}.",
   "already_claimed": "Another worker already took this booking.",
   "worker_slot_conflict": "You already have another appointment at this time.",
-  "assigned_client": "{name} will come to help you.",
+  "assigned_client": "Your assigned inspector is {name}.",
   "team_status_prompt": "Booking #{id}: choose an outcome.",
   "mark_done": "Done",
   "mark_cancelled": "Cancelled",

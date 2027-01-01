@@ -17,6 +17,16 @@ from app.i18n import tr
 from app.middleware import UserActivityMiddleware
 
 
+@pytest.mark.parametrize("language", ["en", "am"])
+def test_client_assignment_message_names_the_assigned_inspector(language):
+    message = tr(language, "assigned_client", name="Estif Wonde")
+    assert "Estif Wonde" in message
+    if language == "en":
+        assert message == "Your assigned inspector is Estif Wonde."
+    else:
+        assert "መርማሪ" in message
+
+
 @pytest.mark.parametrize("language,result,key", [
     ("en", "already_taken", "already_claimed"),
     ("en", "worker_conflict", "worker_slot_conflict"),

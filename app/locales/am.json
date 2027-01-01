@@ -49,7 +49,7 @@
   "claimed": "ቀጠሮ #{id} ለ{name} ተመድቧል።",
   "already_claimed": "ይህን ቀጠሮ ሌላ ሰራተኛ አስቀድሞ ወስዶታል።",
   "worker_slot_conflict": "በዚህ ሰዓት ሌላ ቀጠሮ አለዎት።",
-  "assigned_client": "{name} ሊረዳዎት ይመጣል።",
+  "assigned_client": "ቀጠሮዎን የሚመረምረው የተመደበልዎት መርማሪ {name} ነው።",
   "team_status_prompt": "ቀጠሮ #{id}፦ ውጤቱን ይምረጡ።",
   "mark_done": "ተጠናቋል",
   "mark_cancelled": "ተሰርዟል",
