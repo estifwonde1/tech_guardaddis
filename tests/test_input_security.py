@@ -383,5 +383,9 @@ def test_check_device_summary_shows_plan_shop_and_balance(language, plan, price)
     assert "time limit" not in check_text.lower()
     assert f"{price} ETB" in check_text if language == "en" else f"{price} ብር" in check_text
     assert "one shop only" in check_text.lower() if language == "en" else "አንድ ሱቅ ብቻ" in check_text
+    payment_heading = "\n\nPAYMENT\n" if language == "en" else "\n\nክፍያ\n"
+    assert payment_heading in check_text
+    assert check_text.index("SLOT HOLD" if language == "en" else "የሰዓት ይዞታ") < check_text.index("CANCELLATION" if language == "en" else "ስረዛ")
+    assert check_text.index("CANCELLATION" if language == "en" else "ስረዛ") < check_text.index("RESCHEDULING" if language == "en" else "የቀጠሮ ለውጥ")
     shop_text = booking_summary(language, {**data, "service": "shop_with_me"}, settings)
     assert tr(language, "check_terms", plan=tr(language, f"plan_{plan}")) not in shop_text

@@ -153,7 +153,7 @@ def booking_summary(lang: str, data: dict, settings: Settings) -> str:
         text += "\n" + tr(lang,"check_terms",plan=tr(lang,f"plan_{plan}"))
     deposit_key=plan if data["service"]=="check_device" else "shop_with_me"
     deposit=settings.deposit_amounts[deposit_key]
-    text += "\n" + tr(lang,"deposit_terms",deposit=deposit,balance=max(0,price-deposit),hold_minutes=settings.deposit_hold_minutes,reschedule_hours=settings.reschedule_min_hours)
+    text += "\n\n" + tr(lang,"deposit_terms",deposit=deposit,balance=max(0,price-deposit),hold_minutes=settings.deposit_hold_minutes,reschedule_hours=settings.reschedule_min_hours)
     return text
 
 def deposit_methods_kb(lang: str, booking_id: int) -> InlineKeyboardMarkup:
