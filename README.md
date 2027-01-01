@@ -12,6 +12,8 @@ Telegram booking bot for an independent device checking service in Addis Ababa. 
 
 The database has no published host port and is reachable only on the Compose network. Compose requires `POSTGRES_PASSWORD`; it has no fallback. If the database volume already exists, changing `.env` alone does not rotate its stored password. To change the password on an existing volume, first start the database, then run `docker compose exec db psql -U booking -d booking -c "ALTER USER booking WITH PASSWORD 'NEW_LONG_RANDOM_PASSWORD';"`, and update both `POSTGRES_PASSWORD` and the password in `DATABASE_URL` in `.env` to match. Restart the bot with `docker compose up -d --force-recreate bot`.
 
+In the configured team group, listed workers can use `/stats` to see user activity, new users, booking starts, and booking status totals. Activity uses Africa/Addis_Ababa dates. The bot stores user IDs, last-seen timestamps, and booking-start events for these counts; it does not store message text for analytics.
+
 ## Database backups
 
 Create a compressed custom-format PostgreSQL dump in `backups/`. The script uses a UTC timestamp, removes completed backups older than seven days, and deletes its temporary file if `pg_dump` fails:

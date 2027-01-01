@@ -181,6 +181,7 @@ async def begin_device(message: Message, state: FSMContext, repo: Repository, se
     if await repo.active_booking_count(message.from_user.id) >= 2:
         await message.answer(tr(lang,"active_booking_limit"),reply_markup=menu_kb(lang))
         return
+    await repo.record_booking_started(message.from_user.id)
     await state.clear(); await state.update_data(service=service,request_id=str(uuid.uuid4()))
     await state.set_state(BookingFlow.device)
     hint=tr(lang,"service_check_hint" if service=="check_device" else "service_shop_hint")
@@ -412,7 +413,7 @@ async def save_deposit_submission(message: Message,state: FSMContext,repo: Repos
         return await message.answer(tr(lang,"deposit_sent_no_team"),reply_markup=menu_kb(lang))
     booking=await repo.get_booking(data["booking_id"])
     reference_line=tr("en","deposit_client_reference_line",reference=reference)+"\n" if reference else ""
-    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference_line=reference_line,service=tr("en",booking["service"]),slot=booking["slot_label"])
+    team_text=tr("en","deposit_verification_prompt",booking_id=booking["id"],name=clean_single_line(booking["display_name"] or "Client"),user_id=booking["user_id"],phone=clean_single_line(booking["phone"] or "-",32),amount=booking["deposit_required"],method=tr("en","payment_method_"+data["method"]),reference_line=reference_line,service=tr("en",booking["service"]),slot=booking["slot_label"])
     try:
         if proof_file_id:
             await message.bot.copy_message(chat_id=team_id,from_chat_id=message.chat.id,message_id=message.message_id,
@@ -776,6 +777,12 @@ async def payments_command(message: Message,repo: Repository,team_id: int | None
     for row in rows:
         lines.append(tr("en","payments_total",worker_id=row["worker_id"],method=tr("en","payment_method_"+row["method"]),kind=tr("en","payment_type_"+row["payment_type"]),count=row["count"],amount=row["amount"]))
     await message.answer("\n".join(lines))
+
+@router.message(Command("stats"))
+async def stats_command(message: Message,repo: Repository,team_id: int | None,worker_ids: set[int]):
+    if not is_team_worker(message.chat.id,team_id,message.from_user.id,worker_ids): return
+    stats=await repo.stats()
+    await message.answer(tr("en","team_stats",**stats))
 
 @router.callback_query(F.data.regexp(r"^rating:\d+:\d+$"))
 async def rating_pick(call: CallbackQuery,state: FSMContext,repo: Repository):

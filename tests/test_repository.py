@@ -2,6 +2,7 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import pytest
@@ -339,3 +340,45 @@ async def test_ask_us_limit_is_three_messages_in_ten_minutes(repo):
     async with repo.pool.acquire() as conn:
         await conn.execute("UPDATE ask_us_limits SET window_started=now()-interval '11 minutes' WHERE user_id=703")
     assert await repo.consume_ask_quota(703)
+
+async def test_stats_use_addis_ababa_day_and_seven_day_windows_without_message_content(repo):
+    local = ZoneInfo("Africa/Addis_Ababa")
+    now = datetime(2026, 10, 5, 0, 15, tzinfo=local)
+    for user_id in (9911, 9912, 9913, 9914):
+        await repo.record_user_seen(user_id)
+    async with repo.pool.acquire() as conn:
+        await conn.execute("UPDATE users SET created_at=$2,last_seen_at=$3 WHERE telegram_id=$1", 9911,
+                           now - timedelta(hours=2), now - timedelta(minutes=10))
+        await conn.execute("UPDATE users SET created_at=$2,last_seen_at=$3 WHERE telegram_id=$1", 9912,
+                           now - timedelta(days=9), now - timedelta(days=5))
+        await conn.execute("UPDATE users SET created_at=$2,last_seen_at=NULL WHERE telegram_id=$1", 9913,
+                           now - timedelta(days=2))
+        await conn.execute("UPDATE users SET created_at=$2,last_seen_at=$3 WHERE telegram_id=$1", 9914,
+                           now - timedelta(days=10), now - timedelta(days=8))
+        await conn.execute("INSERT INTO user_events(user_id,event_type,created_at) VALUES(9911,'booking_started',$1)",
+                           now - timedelta(hours=1))
+        await conn.execute("INSERT INTO user_events(user_id,event_type,created_at) VALUES(9912,'booking_started',$1)",
+                           now - timedelta(days=8))
+
+    async def booking(user_id, slot, status):
+        booking_id, _ = await repo.create_booking({
+            "user_id": user_id, "request_id": str(uuid.uuid4()), "service": "check_device",
+            "device_type": "phone", "area": "Bole", "slot_id": slot, "slot_label": "time",
+            "phone": "+251911111111", "price": 500,
+        })
+        async with repo.pool.acquire() as conn:
+            await conn.execute("UPDATE bookings SET status=$2 WHERE id=$1", booking_id, status)
+
+    await booking(9911, "stats-done", "done")
+    await booking(9912, "stats-assigned", "assigned")
+    await booking(9913, "stats-cancelled", "cancelled")
+
+    stats = await repo.stats(now)
+    assert stats == {
+        "total_users": 4, "active_today": 1, "active_7d": 2, "new_users_7d": 2,
+        "booking_started_7d": 1, "confirmed": 2, "completed": 1, "cancelled": 1,
+    }
+    async with repo.pool.acquire() as conn:
+        columns = await conn.fetch("""SELECT column_name FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='user_events'""")
+    assert {row["column_name"] for row in columns} == {"id", "user_id", "event_type", "created_at"}

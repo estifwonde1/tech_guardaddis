@@ -6,10 +6,11 @@ import pytest
 from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, is_team_worker,
                           language_command, language_kb, language_menu_button, menu_kb,
-                          nav_kb, normalize_phone, set_language, stale_callback, stale_message,
+                          nav_kb, normalize_phone, set_language, stale_callback, stale_message, stats_command,
                           deposit_submission_from_message, save_deposit_submission,
                           deposit_needs_screenshot, verify_or_reject_deposit, TeamDeposit)
 from app.i18n import tr
+from app.middleware import UserActivityMiddleware
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -67,7 +68,7 @@ async def test_deposit_screenshot_is_copied_to_team_and_file_id_is_saved():
     repo=SimpleNamespace(
         language=AsyncMock(return_value="en"),
         submit_deposit=AsyncMock(return_value=91),
-        get_booking=AsyncMock(return_value={"id":77,"display_name":"Buyer","user_id":505,
+        get_booking=AsyncMock(return_value={"id":77,"display_name":"Buyer","user_id":505,"phone":"+251911111111",
             "deposit_required":100,"service":"check_device","slot_label":"Tuesday, Jan 5 · 1:00 PM (LT)"}),
     )
     state=SimpleNamespace(get_data=AsyncMock(return_value={"booking_id":77,"method":"telebirr"}),clear=AsyncMock())
@@ -82,6 +83,7 @@ async def test_deposit_screenshot_is_copied_to_team_and_file_id_is_saved():
     kwargs=bot.copy_message.await_args.kwargs
     assert kwargs["from_chat_id"]==505 and kwargs["message_id"]==123 and kwargs["chat_id"]==-10055
     assert "booking #77" in kwargs["caption"].lower() and "100 ETB" in kwargs["caption"]
+    assert "Phone: +251911111111" in kwargs["caption"]
     assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data=="deposit:91:verify"
     state.clear.assert_awaited_once()
 
@@ -212,6 +214,50 @@ async def test_new_booking_start_checks_active_booking_limit(language):
     assert message.answer.await_args.args[0] == tr(language, "active_booking_limit")
     state.clear.assert_not_awaited()
     state.set_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_booking_start_records_only_a_booking_started_event():
+    state = SimpleNamespace(clear=AsyncMock(), update_data=AsyncMock(), set_state=AsyncMock())
+    message = SimpleNamespace(from_user=SimpleNamespace(id=405, full_name="Buyer"), answer=AsyncMock())
+    repo = SimpleNamespace(language=AsyncMock(return_value="en"), active_booking_count=AsyncMock(return_value=0),
+                           record_booking_started=AsyncMock())
+    await begin_device(message, state, repo, "check_device")
+    repo.record_booking_started.assert_awaited_once_with(405)
+
+
+@pytest.mark.asyncio
+async def test_activity_middleware_records_private_user_id_but_not_group_messages():
+    middleware = UserActivityMiddleware()
+    handler = AsyncMock(return_value="handled")
+    repo = SimpleNamespace(record_user_seen=AsyncMock())
+    private_event = SimpleNamespace(message=SimpleNamespace(
+        chat=SimpleNamespace(type="private"), from_user=SimpleNamespace(id=406)), edited_message=None, callback_query=None)
+    assert await middleware(handler, private_event, {"repo": repo}) == "handled"
+    repo.record_user_seen.assert_awaited_once_with(406)
+    group_event = SimpleNamespace(message=SimpleNamespace(
+        chat=SimpleNamespace(type="supergroup"), from_user=SimpleNamespace(id=407)), edited_message=None, callback_query=None)
+    await middleware(handler, group_event, {"repo": repo})
+    repo.record_user_seen.assert_awaited_once_with(406)
+
+
+@pytest.mark.asyncio
+async def test_stats_command_is_restricted_to_listed_worker_in_team_group():
+    message = SimpleNamespace(chat=SimpleNamespace(id=-1001), from_user=SimpleNamespace(id=55), answer=AsyncMock())
+    stats = {"total_users": 12, "active_today": 3, "active_7d": 7, "new_users_7d": 2,
+             "booking_started_7d": 4, "confirmed": 5, "completed": 2, "cancelled": 1}
+    repo = SimpleNamespace(stats=AsyncMock(return_value=stats))
+    await stats_command(message, repo, -1001, {55, 56})
+    repo.stats.assert_awaited_once_with()
+    message.answer.assert_awaited_once_with(tr("en", "team_stats", **stats))
+
+    outsider = SimpleNamespace(chat=SimpleNamespace(id=-1001), from_user=SimpleNamespace(id=57), answer=AsyncMock())
+    await stats_command(outsider, repo, -1001, {55, 56})
+    wrong_group = SimpleNamespace(chat=SimpleNamespace(id=-1002), from_user=SimpleNamespace(id=55), answer=AsyncMock())
+    await stats_command(wrong_group, repo, -1001, {55, 56})
+    repo.stats.assert_awaited_once_with()
+    outsider.answer.assert_not_awaited()
+    wrong_group.answer.assert_not_awaited()
 
 
 @pytest.mark.parametrize("language", ["en", "am"])

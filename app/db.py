@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Any, Literal
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 import asyncpg
 
 class Repository:
@@ -24,6 +25,35 @@ class Repository:
         async with self.pool.acquire() as c:
             await c.execute("""INSERT INTO users(telegram_id,language,display_name) VALUES($1,COALESCE($2,'en'),$3)
             ON CONFLICT(telegram_id) DO UPDATE SET language=COALESCE($2,users.language),display_name=COALESCE($3,users.display_name),updated_at=now()""", user_id, language, name)
+
+    async def record_user_seen(self, user_id: int) -> None:
+        async with self.pool.acquire() as c:
+            await c.execute("""INSERT INTO users(telegram_id,last_seen_at) VALUES($1,now())
+                ON CONFLICT(telegram_id) DO UPDATE SET last_seen_at=now()""", user_id)
+
+    async def record_booking_started(self, user_id: int) -> None:
+        async with self.pool.acquire() as c:
+            async with c.transaction():
+                await c.execute("""INSERT INTO users(telegram_id,last_seen_at) VALUES($1,now())
+                    ON CONFLICT(telegram_id) DO UPDATE SET last_seen_at=now()""", user_id)
+                await c.execute("INSERT INTO user_events(user_id,event_type) VALUES($1,'booking_started')", user_id)
+
+    async def stats(self, now: datetime | None = None) -> dict[str, int]:
+        local_now = now or datetime.now(ZoneInfo("Africa/Addis_Ababa"))
+        local_now = local_now.astimezone(ZoneInfo("Africa/Addis_Ababa"))
+        today_start = datetime.combine(local_now.date(), time.min, ZoneInfo("Africa/Addis_Ababa"))
+        week_start = local_now - timedelta(days=7)
+        async with self.pool.acquire() as c:
+            row = await c.fetchrow("""SELECT
+                (SELECT COUNT(*) FROM users) AS total_users,
+                (SELECT COUNT(*) FROM users WHERE last_seen_at >= $1) AS active_today,
+                (SELECT COUNT(*) FROM users WHERE last_seen_at >= $2) AS active_7d,
+                (SELECT COUNT(*) FROM users WHERE created_at >= $2) AS new_users_7d,
+                (SELECT COUNT(*) FROM user_events WHERE event_type='booking_started' AND created_at >= $2) AS booking_started_7d,
+                (SELECT COUNT(*) FROM bookings WHERE status IN ('pending','assigned','done')) AS confirmed,
+                (SELECT COUNT(*) FROM bookings WHERE status='done') AS completed,
+                (SELECT COUNT(*) FROM bookings WHERE status='cancelled') AS cancelled""", today_start, week_start)
+            return {key: row[key] for key in row.keys()}
 
     async def language(self, user_id: int) -> str:
         async with self.pool.acquire() as c: row = await c.fetchrow("SELECT language FROM users WHERE telegram_id=$1", user_id)

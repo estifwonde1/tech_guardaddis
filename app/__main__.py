@@ -1,9 +1,11 @@
 import asyncio
+import logging
 import os
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import BotCommand
 from dotenv import load_dotenv
 
 from .config import Settings
@@ -11,6 +13,7 @@ from .db import Repository
 from .handlers import router
 from .health import start_health_server
 from .i18n import tr
+from .middleware import UserActivityMiddleware
 from .reminders import reminder_loop
 
 async def expire_deposit_holds(bot: Bot, repo: Repository) -> None:
@@ -52,7 +55,12 @@ async def main() -> None:
     settings=Settings.load(Path(__file__).parent.parent / "config.json")
     repo=await Repository.connect(database_url)
     bot=Bot(token)
+    try:
+        await bot.set_my_commands([BotCommand(command="start", description="Start using TechGuard Addis")])
+    except TelegramAPIError:
+        logging.exception("Could not register Telegram bot commands")
     dp=Dispatcher()
+    dp.update.outer_middleware(UserActivityMiddleware())
     dp.include_router(router)
     expiry_task=asyncio.create_task(expire_deposit_holds(bot,repo))
     reminders_task=asyncio.create_task(reminder_loop(bot,repo,settings,team_id))

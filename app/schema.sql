@@ -1,7 +1,17 @@
 CREATE TABLE IF NOT EXISTS users (
   telegram_id BIGINT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en','am')),
-  display_name TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  display_name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS user_events (
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL CHECK (event_type IN ('booking_started')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_events_type_created_idx ON user_events(event_type,created_at);
 CREATE TABLE IF NOT EXISTS bookings (
   id BIGSERIAL PRIMARY KEY, request_id UUID, user_id BIGINT NOT NULL REFERENCES users(telegram_id),
   service TEXT NOT NULL CHECK (service IN ('check_device','shop_with_me')),
