@@ -1,6 +1,8 @@
 from datetime import date
 
-from app.config import Settings
+import pytest
+
+from app.config import Settings, parse_worker_phones
 
 
 def test_weekday_schedule_covers_a_rolling_window():
@@ -25,3 +27,19 @@ def test_single_package_and_deposit_prices_are_loaded_from_config():
     assert settings.reminders.poll_seconds == 30
     assert settings.payment_accounts["telebirr_number"].strip()
     assert settings.payment_accounts["bank_account"].strip()
+
+def test_worker_phone_contacts_normalize_ethiopian_mobile_numbers():
+    assert parse_worker_phones("123456789:0911000000,987654321:+251922000000") == {
+        123456789: "+251911000000",
+        987654321: "+251922000000",
+    }
+
+@pytest.mark.parametrize("value", [
+    "123456789:not-a-number",
+    "123456789:+12025550123",
+    "123456789:+251911000000,123456789:+251922000000",
+    "bad-id:+251911000000",
+])
+def test_worker_phone_contacts_reject_bad_entries(value):
+    with pytest.raises(ValueError):
+        parse_worker_phones(value)

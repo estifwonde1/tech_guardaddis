@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BotCommand
 from dotenv import load_dotenv
 
-from .config import Settings
+from .config import Settings, parse_worker_phones
 from .db import Repository
 from .handlers import router
 from .health import start_health_server
@@ -43,6 +43,12 @@ async def main() -> None:
         raise RuntimeError("WORKER_IDS must be comma-separated numeric Telegram user IDs") from exc
     if any(user_id <= 0 for user_id in worker_ids):
         raise RuntimeError("WORKER_IDS must contain positive Telegram user IDs")
+    try:
+        worker_phones=parse_worker_phones(os.environ.get("WORKER_PHONES", ""))
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if not set(worker_phones).issubset(worker_ids):
+        raise RuntimeError("WORKER_PHONES IDs must also be listed in WORKER_IDS")
     if not token or not database_url:
         raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in .env")
     if team_id:
@@ -78,7 +84,8 @@ async def main() -> None:
             if not 1 <= port <= 65535:
                 raise RuntimeError("PORT must be an integer between 1 and 65535")
             health_server=await start_health_server(port)
-        await dp.start_polling(bot,repo=repo,settings=settings,team_id=team_id,worker_ids=worker_ids)
+        await dp.start_polling(bot,repo=repo,settings=settings,team_id=team_id,worker_ids=worker_ids,
+                               worker_phones=worker_phones)
     finally:
         if health_server is not None:
             health_server.close()

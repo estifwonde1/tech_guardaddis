@@ -5,9 +5,8 @@ import pytest
 
 from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, date_button_label, date_page_slice,
-                          ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
+                          assigned_client_notice, claim_booking, ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
                           format_slot_id, is_team_worker,
-                          claim_booking,
                           language_command, language_kb, language_menu_button, menu_kb,
                           nav_kb, normalize_phone, set_language, stale_callback, stale_message, stats_command,
                           show_booking_dates,
@@ -22,7 +21,7 @@ def test_client_assignment_message_names_the_assigned_inspector(language):
     message = tr(language, "assigned_client", name="Estif Wonde")
     assert "Estif Wonde" in message
     if language == "en":
-        assert message == "Your assigned inspector is Estif Wonde."
+        assert message == "Your assigned inspector is Estif Wonde. They will contact you before your appointment."
     else:
         assert "መርማሪ" in message
 
@@ -47,6 +46,44 @@ async def test_claim_failure_message_names_only_its_actual_reason(language, resu
 
     assert call.answer.await_args.args[0] == tr(language, key)
     assert call.answer.await_args.kwargs == {"show_alert": True}
+
+
+@pytest.mark.asyncio
+async def test_claim_sends_badge_and_clickable_worker_contacts_to_client():
+    repo = SimpleNamespace(
+        language=AsyncMock(return_value="en"),
+        claim=AsyncMock(return_value="claimed"),
+        get_booking=AsyncMock(return_value={"user_id": 505}),
+    )
+    bot = SimpleNamespace(send_photo=AsyncMock(), send_message=AsyncMock())
+    call = SimpleNamespace(
+        message=SimpleNamespace(chat=SimpleNamespace(id=-10055), edit_reply_markup=AsyncMock()),
+        from_user=SimpleNamespace(id=301, full_name="Sample Inspector", username="tg_inspector_demo"),
+        data="claim:77",
+        bot=bot,
+        answer=AsyncMock(),
+    )
+
+    await claim_booking(call, repo, -10055, {301}, {301: "+251911000000"})
+
+    bot.send_photo.assert_awaited_once()
+    args = bot.send_photo.await_args.kwargs
+    assert args["chat_id"] == 505
+    assert args["caption"] == (
+        "Your assigned inspector is Sample Inspector. They will contact you before your appointment.\n"
+        "Telegram: @tg_inspector_demo\nPhone: +251911000000"
+    )
+    buttons = args["reply_markup"].inline_keyboard
+    assert buttons[0][0].url == "https://t.me/tg_inspector_demo"
+    assert buttons[1][0].url == "tg://resolve?phone=%2B251911000000"
+    assert not bot.send_message.await_count
+
+
+def test_worker_notice_uses_telegram_user_link_when_no_username_exists():
+    text, keyboard = assigned_client_notice("en", "Sample Inspector", 301, None, None)
+    assert "Sample Inspector" in text
+    assert keyboard.inline_keyboard[0][0].url == "tg://user?id=301"
+    assert len(keyboard.inline_keyboard) == 1
 
 
 @pytest.mark.parametrize("value,expected", [

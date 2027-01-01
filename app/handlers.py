@@ -1,15 +1,17 @@
 from datetime import date, timedelta
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from pathlib import Path
 import re
 import unicodedata
 import uuid
+from urllib.parse import quote
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
                            KeyboardButton, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove)
 from aiogram.exceptions import TelegramAPIError
 from .config import Settings, Slot
@@ -32,6 +34,7 @@ class DepositFlow(StatesGroup): submission = State()
 class RescheduleFlow(StatesGroup): date = State(); slot = State()
 
 DEVICES = ("phone", "laptop", "tablet")
+WORKER_BADGE_PATH = Path(__file__).parent / "assets" / "worker_badge_template.png"
 
 def clean_single_line(value: str, max_length: int = 120) -> str:
     clean = "".join(" " if char.isspace() else char for char in value if char.isspace() or not unicodedata.category(char).startswith("C"))
@@ -131,6 +134,20 @@ def assigned_actions_kb(booking_id: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=tr("en","mark_done"),callback_data=f"status:{booking_id}:done"),InlineKeyboardButton(text=tr("en","mark_cancelled"),callback_data=f"status:{booking_id}:cancelled"),InlineKeyboardButton(text=tr("en","mark_no_show"),callback_data=f"status:{booking_id}:no_show")],
         [InlineKeyboardButton(text=tr("en","payment_received"),callback_data=f"paybal:{booking_id}")],
     ])
+
+def assigned_client_notice(lang: str, name: str, worker_id: int, username: str | None,
+                           phone: str | None) -> tuple[str, InlineKeyboardMarkup]:
+    safe_username=username.lstrip("@") if username and re.fullmatch(r"@?[A-Za-z0-9_]{5,32}",username) else None
+    message_url=f"https://t.me/{safe_username}" if safe_username else f"tg://user?id={worker_id}"
+    text=tr(lang,"assigned_client",name=clean_single_line(name,80))
+    rows=[[InlineKeyboardButton(text=tr(lang,"message_inspector"),url=message_url)]]
+    if safe_username:
+        text += "\n" + tr(lang,"assigned_contact_telegram",username=safe_username)
+    if phone:
+        text += "\n" + tr(lang,"assigned_contact_phone",phone=phone)
+        rows.append([InlineKeyboardButton(text=tr(lang,"open_phone_contact"),url=f"tg://resolve?phone={quote(phone,safe='')}")])
+    return text,InlineKeyboardMarkup(inline_keyboard=rows)
+
 def language_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="አማርኛ",callback_data="lang:am"),InlineKeyboardButton(text="English",callback_data="lang:en")]])
 def nav_kb(lang: str, back: str = "back") -> InlineKeyboardMarkup:
@@ -696,7 +713,8 @@ async def reschedule_slot(call: CallbackQuery,state: FSMContext,repo: Repository
     await call.answer()
 
 @router.callback_query(F.data.startswith("claim:"))
-async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int]):
+async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int],
+                        worker_phones: dict[int,str] | None = None):
     if not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids): return await call.answer()
     booking_id=int(call.data.split(":")[1]); name=clean_single_line(call.from_user.full_name)
     claim_result=await repo.claim(booking_id,call.from_user.id,name)
@@ -705,7 +723,12 @@ async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None
         message_key="worker_slot_conflict" if claim_result=="worker_conflict" else "already_claimed"
         await call.answer(tr(lang,message_key),show_alert=True); return
     row=await repo.get_booking(booking_id); lang=await lang_for(row["user_id"],repo)
-    await call.bot.send_message(row["user_id"],tr(lang,"assigned_client",name=name))
+    phone=(worker_phones or {}).get(call.from_user.id)
+    notice,contact_kb=assigned_client_notice(lang,name,call.from_user.id,call.from_user.username,phone)
+    try:
+        await call.bot.send_photo(chat_id=row["user_id"],photo=FSInputFile(WORKER_BADGE_PATH),caption=notice,reply_markup=contact_kb)
+    except TelegramAPIError:
+        await call.bot.send_message(row["user_id"],notice,reply_markup=contact_kb)
     await call.message.edit_reply_markup(reply_markup=assigned_actions_kb(booking_id)); await call.answer(tr("en","claimed",id=booking_id,name=name))
 
 @router.callback_query(F.data.startswith("status:"))

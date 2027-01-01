@@ -1,8 +1,31 @@
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+def parse_worker_phones(raw: str) -> dict[int, str]:
+    """Parse WORKER_PHONES entries in the form telegram_id:ethiopian_mobile."""
+    result: dict[int, str] = {}
+    if not raw.strip():
+        return result
+    for item in raw.split(","):
+        user_text, separator, phone_text = item.strip().partition(":")
+        if not separator or not user_text.isdigit() or int(user_text) <= 0:
+            raise ValueError("WORKER_PHONES entries must be Telegram user ID:phone pairs")
+        phone = re.sub(r"[\s().-]", "", phone_text)
+        if re.fullmatch(r"0[97]\d{8}", phone):
+            phone = "+251" + phone[1:]
+        elif re.fullmatch(r"251[97]\d{8}", phone):
+            phone = "+" + phone
+        if not re.fullmatch(r"\+251[97]\d{8}", phone):
+            raise ValueError("WORKER_PHONES must contain Ethiopian mobile numbers")
+        user_id = int(user_text)
+        if user_id in result:
+            raise ValueError("WORKER_PHONES cannot repeat a Telegram user ID")
+        result[user_id] = phone
+    return result
 
 @dataclass(frozen=True)
 class SlotTemplate:
