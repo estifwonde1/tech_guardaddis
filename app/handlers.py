@@ -889,6 +889,8 @@ async def stale_callback(call: CallbackQuery,state: FSMContext,repo: Repository)
 @router.message(F.chat.type == "private")
 async def stale_message(message: Message,state: FSMContext,repo: Repository):
     if message.from_user is None: return
-    await state.clear()
     lang=await lang_for(message.from_user.id,repo)
+    if await state.get_state() is not None:
+        return await message.answer(tr(lang,"invalid"))
+    await state.clear()
     await message.answer(tr(lang,"flow_expired"),reply_markup=menu_kb(lang))
