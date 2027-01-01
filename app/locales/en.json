@@ -157,7 +157,7 @@
   "team_stats": "📊 Team stats (booking totals are all time)\nTotal users: {total_users}\nActive today: {active_today}\nActive in last 7 days: {active_7d}\nNew users in last 7 days: {new_users_7d}\nBooking starts in last 7 days: {booking_started_7d}\nConfirmed bookings: {confirmed}\nCompleted: {completed}\nCancelled: {cancelled}",
   "payment_type_deposit": "deposit",
   "payment_type_balance": "balance",
-  "service_check_hint": "This service is when You already found a device.and want us to  meet you there and check it before you buy.",
+  "service_check_hint": "This service is when you already found a device, and want us to  meet you there and check it before you buy.",
   "service_shop_hint": "This is service when you haven't found a device yet. We go with you to different shops and check devices before you choose one.",
   "chat_id": "This chat ID is {chat_id}.",
   "team_not_configured": "The team group is not configured yet. Your booking was saved, but the team was not notified.",
