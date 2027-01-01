@@ -119,6 +119,12 @@ class Repository:
         async with self.pool.acquire() as c:
             return await c.fetch("SELECT * FROM bookings WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10", user_id)
 
+    async def latest_booking_phone(self, user_id: int) -> str | None:
+        async with self.pool.acquire() as c:
+            return await c.fetchval("""SELECT phone FROM bookings
+                WHERE user_id=$1 AND phone IS NOT NULL AND phone<>''
+                ORDER BY created_at DESC,id DESC LIMIT 1""", user_id)
+
     async def get_booking(self, booking_id: int):
         async with self.pool.acquire() as c: return await c.fetchrow("SELECT b.*,u.display_name FROM bookings b LEFT JOIN users u ON u.telegram_id=b.user_id WHERE b.id=$1", booking_id)
 

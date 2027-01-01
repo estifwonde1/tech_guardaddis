@@ -315,7 +315,17 @@ async def pick_slot(call: CallbackQuery,state: FSMContext,repo: Repository,setti
     if not slot or slot_id not in await repo.free_slots([slot_id],settings.capacity_per_slot):
         await call.answer(tr(await lang_for(call.from_user.id,repo),"slot_taken"),show_alert=True); return
     lang=await lang_for(call.from_user.id,repo)
-    await state.update_data(slot_id=slot.id,slot_label=format_slot(slot,lang),slot_starts_at=settings.slot_starts_at(slot)); await state.set_state(BookingFlow.phone)
+    await state.update_data(slot_id=slot.id,slot_label=format_slot(slot,lang),slot_starts_at=settings.slot_starts_at(slot))
+    saved_phone=await repo.latest_booking_phone(call.from_user.id)
+    if saved_phone and normalize_phone(saved_phone):
+        await state.update_data(phone=normalize_phone(saved_phone))
+        await state.set_state(BookingFlow.summary)
+        data=await state.get_data()
+        kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr(lang,"confirm"),callback_data="booking:confirm")],[InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")]])
+        await call.message.answer(booking_summary(lang,data,settings),reply_markup=kb)
+        await call.answer()
+        return
+    await state.set_state(BookingFlow.phone)
     kb=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=tr(lang,"share_phone"),request_contact=True)],[KeyboardButton(text=tr(lang,"back")),KeyboardButton(text=tr(lang,"cancel"))]],resize_keyboard=True,one_time_keyboard=True)
     await call.message.answer(tr(lang,"ask_phone"),reply_markup=kb); await call.answer()
 
