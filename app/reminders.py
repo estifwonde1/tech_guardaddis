@@ -8,6 +8,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .config import Settings, Slot
 from .db import Repository
+from .handlers import area_label
 from .i18n import tr
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,8 @@ async def send_due_reminders(bot: Bot, repo: Repository, settings: Settings,
         booking_id = booking["id"]
 
         if booking["remind_48h"]:
-            text = tr(lang, "reminder_48h", slot=slot, area=booking["area"], balance=booking["balance_due"])
+            area=area_label(booking["area"],lang)
+            text = tr(lang, "reminder_48h", slot=slot, area=area, balance=booking["balance_due"])
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text=tr(lang, "reschedule_button"), callback_data=f"reschedule:{booking_id}")
             ]])
@@ -68,19 +70,20 @@ async def send_due_reminders(bot: Bot, repo: Repository, settings: Settings,
         if not booking["remind_day"]:
             continue
 
-        client_text = tr(lang, "reminder_today_client", slot=slot, area=booking["area"])
+        area=area_label(booking["area"],lang)
+        client_text = tr(lang, "reminder_today_client", slot=slot, area=area)
         sent += await _send_once(bot, repo, booking, "day_of", "client", booking["user_id"], client_text, now)
 
         if booking["assigned_user_id"] is not None:
             worker_text = tr(lang, "reminder_today_worker", id=booking_id,
                              client=booking["display_name"] or tr(lang, "reminder_client"), slot=slot,
-                             area=booking["area"])
+                             area=area)
             sent += await _send_once(bot, repo, booking, "day_of", "worker",
                                      booking["assigned_user_id"], worker_text, now)
         elif team_id is not None:
             team_text = tr(lang, "reminder_today_team", id=booking_id,
                            client=booking["display_name"] or tr(lang, "reminder_client"), slot=slot,
-                           area=booking["area"])
+                           area=area)
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text=tr(lang, "take_it"), callback_data=f"claim:{booking_id}")
             ]])

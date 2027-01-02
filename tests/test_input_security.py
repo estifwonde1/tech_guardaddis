@@ -5,7 +5,8 @@ import pytest
 
 from app.config import Settings
 from app.handlers import (begin_device, booking_summary, clean_single_line, date_button_label, date_page_slice,
-                          assigned_client_notice, claim_booking, ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
+                          area_label, area_selection_kb, assigned_client_notice, claim_booking,
+                          ethiopian_calendar_date, format_booking_slot, format_date, format_local_time,
                           format_slot_id, is_team_worker,
                           language_command, language_kb, language_menu_button, menu_kb,
                           nav_kb, normalize_phone, set_language, stale_callback, stale_message, stats_command,
@@ -24,6 +25,15 @@ def test_client_assignment_message_names_the_assigned_inspector(language):
         assert message == "Your assigned inspector is Estif Wonde. They will contact you before your appointment."
     else:
         assert "መርማሪ" in message
+
+
+def test_amharic_area_labels_are_localized_but_keep_canonical_callback_indexes():
+    settings=Settings.load("config.json")
+    assert [area_label(area,"am") for area in settings.areas] == ["ቦሌ","ፒያሳ","ካዛንቺስ","ሲኤምሲ","መገናኛ"]
+    assert [area_label(area,"en") for area in settings.areas] == settings.areas
+    rows=area_selection_kb(settings,"am").inline_keyboard
+    assert [row[0].text for row in rows[:len(settings.areas)]] == ["ቦሌ","ፒያሳ","ካዛንቺስ","ሲኤምሲ","መገናኛ"]
+    assert [row[0].callback_data for row in rows[:len(settings.areas)]] == [f"area:{i}" for i in range(len(settings.areas))]
 
 
 @pytest.mark.parametrize("language,result,key", [
@@ -430,6 +440,10 @@ def test_check_device_summary_shows_plan_shop_and_balance(language, plan, price)
     assert "time limit" not in check_text.lower()
     assert f"{price} ETB" in check_text if language == "en" else f"{price} ብር" in check_text
     assert "one shop only" in check_text.lower() if language == "en" else "አንድ ሱቅ ብቻ" in check_text
+    if language == "en":
+        assert "Area: Bole" in check_text
+    else:
+        assert "አካባቢ፦ ቦሌ" in check_text and "Area: Bole" not in check_text
     payment_heading = "\n\nPAYMENT\n" if language == "en" else "\n\nክፍያ\n"
     assert payment_heading in check_text
     assert check_text.index("SLOT HOLD" if language == "en" else "የሰዓት ይዞታ") < check_text.index("CANCELLATION" if language == "en" else "ስረዛ")

@@ -89,7 +89,7 @@ async def test_48_hour_reminder_has_details_and_reschedule_button_and_survives_r
     assert len(bot.sent) == 1
     message = bot.sent[0]
     assert message["chat_id"] == 1101
-    assert "Bole" in message["text"]
+    assert ("Bole" in message["text"] if language == "en" else "ቦሌ" in message["text"])
     assert ("Balance due: 500 ETB" in message["text"] if language == "en"
             else "ቀሪ ክፍያ፦ 500 ብር" in message["text"])
     assert ("(LT)" in message["text"] if language == "en" else " LT)" in message["text"])
