@@ -28,6 +28,14 @@ def test_single_package_and_deposit_prices_are_loaded_from_config():
     assert settings.payment_accounts["telebirr_number"].strip()
     assert settings.payment_accounts["bank_account"].strip()
 
+def test_hourly_schedule_and_durations_are_configurable():
+    settings=Settings.load("config.json")
+    assert [slot.time for slot in settings.time_slots]==[f"{hour:02d}:00" for hour in range(9,19)]
+    assert settings.worker_count==3
+    assert settings.travel_buffer_minutes==30
+    assert settings.service_durations=={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    assert {slot.id for slot in settings.legacy_time_slots}=={"am","pm"}
+
 def test_worker_phone_contacts_normalize_ethiopian_mobile_numbers():
     assert parse_worker_phones("123456789:0911000000,987654321:+251922000000") == {
         123456789: "+251911000000",

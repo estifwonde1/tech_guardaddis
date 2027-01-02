@@ -26,6 +26,18 @@
     "bank_account_name": "TEST - DO NOT PAY"
   },
   "capacity_per_slot": 3,
+  "schedule": {
+    "first_start": "09:00",
+    "last_start": "18:00",
+    "interval_minutes": 60,
+    "worker_count": 3,
+    "travel_buffer_minutes": 30,
+    "durations_minutes": {
+      "check_device_single": 60,
+      "check_device_package": 120,
+      "shop_with_me": 180
+    }
+  },
   "booking_days_ahead": 28,
   "areas": [
     "Bole",

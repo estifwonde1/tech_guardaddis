@@ -59,8 +59,93 @@ class Repository:
         async with self.pool.acquire() as c: row = await c.fetchrow("SELECT language FROM users WHERE telegram_id=$1", user_id)
         return row["language"] if row else "en"
 
-    async def free_slots(self, slot_ids: list[str], capacity: int = 1) -> set[str]:
+    @staticmethod
+    def _schedule_duration(row: Any, durations: dict[str, int]) -> int:
+        service=row["service"]
+        key=(f"check_device_{row.get('device_plan') or 'single'}" if service=="check_device" else "shop_with_me")
+        return int(durations[key])
+
+    @staticmethod
+    def _schedule_start(row: Any, legacy_times: dict[str, str]) -> datetime | None:
+        start=row.get("slot_starts_at")
+        if start is not None: return start
+        slot_id=row.get("slot_id","")
+        if len(slot_id)<12 or slot_id[10]!="-": return None
+        try:
+            day=date.fromisoformat(slot_id[:10]); clock=legacy_times[slot_id[11:]]
+            return datetime.combine(day,time.fromisoformat(clock),ZoneInfo("Africa/Addis_Ababa"))
+        except (ValueError,KeyError): return None
+
+    @classmethod
+    def _interval(cls,row: Any,durations: dict[str,int],buffer_minutes: int,legacy_times: dict[str,str]):
+        start=cls._schedule_start(row,legacy_times)
+        if start is None: return None
+        end=start+timedelta(minutes=cls._schedule_duration(row,durations)+buffer_minutes)
+        return start,end
+
+    @staticmethod
+    def _peak_overlap(intervals: list[tuple[datetime,datetime]], candidate: tuple[datetime,datetime]) -> int:
+        start,end=candidate
+        points=[]
+        for left,right in intervals:
+            if left < end and right > start:
+                points.append((max(left,start),1)); points.append((min(right,end),-1))
+        points.extend(((start,0),(end,0)))
+        # At equal times process end events before starts: intervals are half-open.
+        points.sort(key=lambda p:(p[0],p[1]))
+        active=peak=0
+        for _,delta in points:
+            active+=delta; peak=max(peak,active)
+        return peak
+
+    async def _active_schedule_rows(self,c: asyncpg.Connection,day: date,exclude_id: int | None=None):
+        local_start=datetime.combine(day,time.min,ZoneInfo("Africa/Addis_Ababa"))
+        local_end=local_start+timedelta(days=1)
+        return await c.fetch("""SELECT id,user_id,service,device_plan,slot_id,slot_starts_at,status,deposit_deadline
+            FROM bookings WHERE ($3::bigint IS NULL OR id<>$3) AND
+              (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now())) AND
+              ((slot_starts_at >= $1 AND slot_starts_at < $2) OR slot_starts_at IS NULL)""",local_start,local_end,exclude_id)
+
+    async def _schedule_available(self,c: asyncpg.Connection,user_id: int,start: datetime,service: str,device_plan: str,
+                                  worker_count: int,durations: dict[str,int],buffer_minutes: int,legacy_times: dict[str,str],
+                                  exclude_id: int | None=None) -> str | None:
+        rows=await self._active_schedule_rows(c,start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date(),exclude_id)
+        return self._schedule_reason(rows,user_id,start,service,device_plan,worker_count,durations,buffer_minutes,legacy_times)
+
+    @classmethod
+    def _schedule_reason(cls,rows: list[Any],user_id: int,start: datetime,service: str,device_plan: str,
+                         worker_count: int,durations: dict[str,int],buffer_minutes: int,legacy_times: dict[str,str]) -> str | None:
+        candidate_row={"service":service,"device_plan":device_plan}
+        candidate=(start,start+timedelta(minutes=cls._schedule_duration(candidate_row,durations)+buffer_minutes))
+        intervals=[]
+        for row in rows:
+            interval=cls._interval(row,durations,buffer_minutes,legacy_times)
+            if interval is None: continue
+            intervals.append(interval)
+            if row["user_id"]==user_id and interval[0]<candidate[1] and interval[1]>candidate[0]:
+                return "same_client_slot"
+        if cls._peak_overlap(intervals,candidate)>=worker_count: return "slot_taken"
+        return None
+
+    async def free_slots(self, slot_ids: list[str], capacity: int = 1, *, slot_starts: dict[str,datetime] | None=None,
+                         service: str="check_device", device_plan: str="single", worker_count: int | None=None,
+                         durations: dict[str,int] | None=None, buffer_minutes: int=0,
+                         legacy_times: dict[str,str] | None=None, user_id: int | None=None,
+                         exclude_id: int | None=None) -> set[str]:
         if not slot_ids: return set()
+        if slot_starts and worker_count is not None and durations is not None:
+            available=set()
+            async with self.pool.acquire() as c:
+                rows_by_day={}
+                for slot_id in slot_ids:
+                    start=slot_starts.get(slot_id)
+                    if start is None: continue
+                    day=start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date()
+                    if day not in rows_by_day:
+                        rows_by_day[day]=await self._active_schedule_rows(c,day,exclude_id)
+                    reason=self._schedule_reason(rows_by_day[day],user_id or -1,start,service,device_plan,worker_count,durations,buffer_minutes,legacy_times or {})
+                    if reason is None: available.add(slot_id)
+            return available
         async with self.pool.acquire() as c:
             rows = await c.fetch("""SELECT slot_id FROM bookings
                 WHERE slot_id=ANY($1::text[]) AND
@@ -74,7 +159,10 @@ class Repository:
                 (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", user_id)
 
     async def create_booking(self, data: dict[str, Any], capacity: int = 1, active_limit: int = 2,
-                             deposit_amount: int = 0, deposit_hold_minutes: int = 60) -> tuple[int, bool] | Literal["active_limit","same_client_slot"] | None:
+                             deposit_amount: int = 0, deposit_hold_minutes: int = 60, *,
+                             worker_count: int | None=None,durations: dict[str,int] | None=None,
+                             buffer_minutes: int=0,legacy_times: dict[str,str] | None=None,
+                             minimum_notice_hours: int=24) -> tuple[int, bool] | Literal["active_limit","same_client_slot","slot_taken"] | None:
         request_id = UUID(data["request_id"])
         async with self.pool.acquire() as c:
             async with c.transaction():
@@ -82,7 +170,13 @@ class Repository:
                 await c.execute("SELECT pg_advisory_xact_lock($1::bigint)", data["user_id"])
                 existing = await c.fetchval("SELECT id FROM bookings WHERE user_id=$1 AND request_id=$2", data["user_id"], request_id)
                 if existing is not None: return existing, False
-                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
+                start=data.get("slot_starts_at")
+                if worker_count is not None and durations is not None and start is not None:
+                    if start < datetime.now(ZoneInfo("Africa/Addis_Ababa"))+timedelta(hours=minimum_notice_hours): return "slot_taken"
+                    local_day=start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date().isoformat()
+                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", "schedule:"+local_day)
+                else:
+                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", data["slot_id"])
                 same_slot = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
                     WHERE user_id=$1 AND slot_id=$2 AND
                       (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now())))""", data["user_id"], data["slot_id"])
@@ -90,10 +184,14 @@ class Repository:
                 active = await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE user_id=$1 AND
                     (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", data["user_id"])
                 if active >= active_limit: return "active_limit"
-                count = await c.fetchval("""SELECT COUNT(*) FROM bookings
-                    WHERE slot_id=$1 AND
-                      (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", data["slot_id"])
-                if count >= capacity: return None
+                if worker_count is not None and durations is not None and start is not None:
+                    schedule_reason=await self._schedule_available(c,data["user_id"],start,data["service"],data.get("device_plan","single"),worker_count,durations,buffer_minutes,legacy_times or {})
+                    if schedule_reason is not None: return schedule_reason
+                if worker_count is None or durations is None or start is None:
+                    count = await c.fetchval("""SELECT COUNT(*) FROM bookings
+                        WHERE slot_id=$1 AND
+                          (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""", data["slot_id"])
+                    if count >= capacity: return None
                 status="awaiting_deposit" if deposit_amount>0 else "pending"
                 deadline=deposit_hold_minutes if deposit_amount>0 else None
                 row = await c.fetchrow("""INSERT INTO bookings(request_id,user_id,service,device_type,device_plan,area,slot_id,slot_label,phone,price,
@@ -137,18 +235,35 @@ class Repository:
                     await c.execute("UPDATE payments SET status='rejected',processed_at=now() WHERE booking_id=$1 AND status='pending'",booking_id)
             return row is not None
 
-    async def claim(self, booking_id: int, user_id: int, name: str) -> str:
+    async def claim(self, booking_id: int, user_id: int, name: str, *, worker_count: int | None=None,
+                    durations: dict[str,int] | None=None, buffer_minutes: int=0,
+                    legacy_times: dict[str,str] | None=None) -> str:
         async with self.pool.acquire() as c:
             async with c.transaction():
-                booking = await c.fetchrow("SELECT slot_id,status,assigned_user_id FROM bookings WHERE id=$1", booking_id)
+                booking = await c.fetchrow("SELECT * FROM bookings WHERE id=$1", booking_id)
                 if booking is None: return "already_taken"
-                slot_id = booking["slot_id"]
-                await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", slot_id)
-                booking = await c.fetchrow("SELECT status,assigned_user_id FROM bookings WHERE id=$1", booking_id)
+                start=self._schedule_start(booking,legacy_times or {})
+                if worker_count is not None and durations is not None and start is not None:
+                    day=start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date().isoformat()
+                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)","schedule:"+day)
+                else:
+                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", booking["slot_id"])
+                booking = await c.fetchrow("SELECT * FROM bookings WHERE id=$1", booking_id)
                 if booking is None or booking["status"] != "pending": return "already_taken"
-                already_assigned = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
-                    WHERE slot_id=$1 AND assigned_user_id=$2 AND status='assigned' AND id<>$3)""", slot_id, user_id, booking_id)
-                if already_assigned: return "worker_conflict"
+                if worker_count is not None and durations is not None and start is not None:
+                    own=await c.fetch("""SELECT * FROM bookings WHERE assigned_user_id=$1 AND status='assigned' AND id<>$2
+                        AND ((slot_starts_at >= $3 AND slot_starts_at < $4) OR slot_starts_at IS NULL)""",
+                        user_id,booking_id,datetime.combine(start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date(),time.min,ZoneInfo("Africa/Addis_Ababa")),
+                        datetime.combine(start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=1),time.min,ZoneInfo("Africa/Addis_Ababa")))
+                    target=self._interval(booking,durations,buffer_minutes,legacy_times or {})
+                    if target is not None:
+                        for other in own:
+                            interval=self._interval(other,durations,buffer_minutes,legacy_times or {})
+                            if interval and interval[0]<target[1] and interval[1]>target[0]: return "worker_conflict"
+                else:
+                    already_assigned = await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings
+                        WHERE slot_id=$1 AND assigned_user_id=$2 AND status='assigned' AND id<>$3)""", booking["slot_id"], user_id, booking_id)
+                    if already_assigned: return "worker_conflict"
                 row = await c.fetchrow("""UPDATE bookings SET status='assigned',assigned_user_id=$2,assigned_name=$3,updated_at=now()
                     WHERE id=$1 AND status='pending' RETURNING id""", booking_id, user_id, name)
                 return "claimed" if row is not None else "already_taken"
@@ -246,25 +361,36 @@ class Repository:
 
     async def reschedule_booking(self, booking_id: int, user_id: int, old_slot_id: str, old_start: datetime,
                                  target_slot_id: str, target_label: str, target_start: datetime,
-                                 capacity: int, minimum_hours: int) -> str:
+                                 capacity: int, minimum_hours: int, *, worker_count: int | None=None,
+                                 durations: dict[str,int] | None=None, buffer_minutes: int=0,
+                                 legacy_times: dict[str,str] | None=None,minimum_notice_hours: int | None=None) -> str:
         async with self.pool.acquire() as c:
             async with c.transaction():
-                for slot_id in sorted({old_slot_id,target_slot_id}):
-                    await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",slot_id)
+                if worker_count is not None and durations is not None:
+                    lock_days=sorted({old_start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date().isoformat(),target_start.astimezone(ZoneInfo("Africa/Addis_Ababa")).date().isoformat()})
+                    for day in lock_days: await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)","schedule:"+day)
+                else:
+                    for slot_id in sorted({old_slot_id,target_slot_id}):
+                        await c.execute("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",slot_id)
                 booking=await c.fetchrow("SELECT *,now() AS db_now FROM bookings WHERE id=$1 AND user_id=$2 FOR UPDATE",booking_id,user_id)
                 if not booking or booking["slot_id"]!=old_slot_id or booking["status"] not in {"pending","assigned"}: return "not_allowed"
                 if booking["rescheduled"]: return "already_rescheduled"
                 start=booking["slot_starts_at"] or old_start
                 if start < booking["db_now"]+timedelta(hours=minimum_hours): return "too_late"
-                if target_start<=booking["db_now"]: return "invalid_target"
+                notice=minimum_notice_hours if minimum_notice_hours is not None else minimum_hours
+                if target_start<booking["db_now"]+timedelta(hours=notice): return "invalid_target"
                 if target_slot_id==old_slot_id: return "same_slot"
                 same_client=await c.fetchval("""SELECT EXISTS(SELECT 1 FROM bookings WHERE user_id=$1 AND slot_id=$2 AND id<>$3
                     AND (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now())) )""",
                     user_id,target_slot_id,booking_id)
                 if same_client: return "same_client_slot"
-                count=await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE slot_id=$1 AND
-                    (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""",target_slot_id)
-                if count>=capacity: return "slot_taken"
+                if worker_count is not None and durations is not None:
+                    reason=await self._schedule_available(c,user_id,target_start,booking["service"],booking["device_plan"],worker_count,durations,buffer_minutes,legacy_times or {},booking_id)
+                    if reason is not None: return reason
+                if worker_count is None or durations is None:
+                    count=await c.fetchval("""SELECT COUNT(*) FROM bookings WHERE slot_id=$1 AND
+                        (status IN ('awaiting_verification','pending','assigned') OR (status='awaiting_deposit' AND deposit_deadline>now()))""",target_slot_id)
+                    if count>=capacity: return "slot_taken"
                 await c.execute("""UPDATE bookings SET slot_id=$2,slot_label=$3,slot_starts_at=$4,status='pending',
                     assigned_user_id=NULL,assigned_name=NULL,rescheduled=true,updated_at=now() WHERE id=$1""",
                     booking_id,target_slot_id,target_label,target_start)

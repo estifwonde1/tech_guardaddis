@@ -58,6 +58,10 @@ class Settings:
     capacity_per_slot: int
     booking_days_ahead: int
     reminders: ReminderTiming
+    worker_count: int
+    travel_buffer_minutes: int
+    service_durations: dict[str, int]
+    legacy_time_slots: list[SlotTemplate]
 
     @classmethod
     def load(cls, path: str | Path = "config.json") -> "Settings":
@@ -82,7 +86,24 @@ class Settings:
         )
         payment_accounts={str(k): str(v) for k,v in raw.get("payment_accounts",{}).items()}
         areas=[str(a).strip() for a in raw["areas"]]
-        time_slots=[SlotTemplate(**slot) for slot in raw["time_slots"]]
+        schedule=raw.get("schedule", {})
+        start_time=time.fromisoformat(str(schedule.get("first_start", "09:00")))
+        end_time=time.fromisoformat(str(schedule.get("last_start", "18:00")))
+        interval_minutes=int(schedule.get("interval_minutes", 60))
+        worker_count=int(schedule.get("worker_count", capacity))
+        travel_buffer_minutes=int(schedule.get("travel_buffer_minutes", 30))
+        durations={str(k): int(v) for k,v in schedule.get("durations_minutes", {
+            "check_device_single": 60, "check_device_package": 120, "shop_with_me": 180
+        }).items()}
+        legacy_time_slots=[SlotTemplate(**slot) for slot in raw.get("time_slots", [])]
+        time_slots=[]
+        if interval_minutes > 0 and end_time >= start_time:
+            cursor=datetime.combine(date.min,start_time)
+            last=datetime.combine(date.min,end_time)
+            while cursor <= last:
+                time_text=cursor.time().isoformat(timespec="minutes")
+                time_slots.append(SlotTemplate(id="h"+cursor.strftime("%H%M"),time=time_text))
+                cursor += timedelta(minutes=interval_minutes)
         if not {"check_device_single","check_device_package","shop_with_me"}.issubset(prices) or any(price < 0 for price in prices.values()):
             raise ValueError("prices must include non-negative check_device_single, check_device_package, and shop_with_me values")
         if not {"single","package","shop_with_me"}.issubset(deposit_amounts) or any(amount < 0 for amount in deposit_amounts.values()):
@@ -99,7 +120,11 @@ class Settings:
             raise ValueError("time_slots must contain unique IDs")
         if any(not slot.id or not slot.time for slot in time_slots):
             raise ValueError("each time slot needs a non-empty id and time")
-        return cls(prices,deposit_amounts,deposit_hold_minutes,deposit_max_attempts,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead,reminders)
+        if worker_count < 1 or travel_buffer_minutes < 0 or interval_minutes < 1:
+            raise ValueError("schedule worker count and interval must be positive; travel buffer cannot be negative")
+        if set(durations) != {"check_device_single","check_device_package","shop_with_me"} or any(v < 1 for v in durations.values()):
+            raise ValueError("schedule durations must include positive values for all services")
+        return cls(prices,deposit_amounts,deposit_hold_minutes,deposit_max_attempts,reschedule_min_hours,payment_accounts,areas,time_slots,capacity,days_ahead,reminders,worker_count,travel_buffer_minutes,durations,legacy_time_slots)
 
     def upcoming_slots(self, today: date | None = None) -> list[Slot]:
         start = today or datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()
@@ -112,6 +137,6 @@ class Settings:
 
     def slot_starts_at(self, slot: Slot) -> datetime:
         template_id=slot.id[11:]
-        template=next(item for item in self.time_slots if item.id==template_id)
+        template=next(item for item in [*self.time_slots,*self.legacy_time_slots] if item.id==template_id)
         start_text=template.time.split("–",1)[0].split("-",1)[0].strip()
         return datetime.combine(date.fromisoformat(slot.date),time.fromisoformat(start_text),ZoneInfo("Africa/Addis_Ababa"))

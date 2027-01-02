@@ -125,6 +125,79 @@ async def test_client_cannot_book_same_slot_twice_across_services(repo):
     assert results.count("same_client_slot") == 1
     assert len(await repo.user_bookings(704)) == 1
 
+async def test_hourly_starts_share_worker_capacity_by_full_service_and_travel_intervals(repo):
+    day=(datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=5)).isoformat()
+    starts={hour:datetime.fromisoformat(f"{day}T{hour:02d}:00:00+03:00") for hour in (9,10,11)}
+    durations={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    legacy={"am":"09:00","pm":"13:00"}
+    base={"service":"check_device","device_type":"phone","device_plan":"single","area":"Bole","phone":"+251911111001","price":500}
+    async def create(user,hour,plan="single"):
+        slot=f"{day}-h{hour:02d}00"
+        return await repo.create_booking({**base,"user_id":user,"request_id":str(uuid.uuid4()),"device_plan":plan,
+            "slot_id":slot,"slot_label":slot,"slot_starts_at":starts[hour],"price":900 if plan=="package" else 500},
+            capacity=3,worker_count=3,durations=durations,buffer_minutes=30,legacy_times=legacy)
+    first=await asyncio.gather(*(create(user,9) for user in (1301,1302,1303)))
+    assert all(isinstance(result,tuple) for result in first)
+    assert await create(1304,10)=="slot_taken"  # three workers remain busy through 10:30
+    assert isinstance(await create(1305,11),tuple)  # buffer has ended by 10:30
+
+async def test_concurrent_overlapping_start_times_never_exceed_worker_count(repo):
+    day=(datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=6)).isoformat()
+    durations={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    async def create(user,hour,plan):
+        start=datetime.fromisoformat(f"{day}T{hour:02d}:00:00+03:00")
+        slot=f"{day}-h{hour:02d}00"
+        return await repo.create_booking({"user_id":user,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"tablet",
+            "device_plan":plan,"area":"Bole","slot_id":slot,"slot_label":slot,"slot_starts_at":start,"phone":"+251911111002",
+            "price":900 if plan=="package" else 500},capacity=3,worker_count=3,durations=durations,buffer_minutes=30,legacy_times={})
+    results=await asyncio.gather(create(1311,9,"package"),create(1312,10,"single"),create(1313,10,"single"),create(1314,10,"single"))
+    assert sum(isinstance(result,tuple) for result in results)==3
+    assert results.count("slot_taken")==1
+    assert await repo.pool.fetchval("SELECT COUNT(*) FROM bookings WHERE user_id=ANY($1::bigint[])",[1311,1312,1313,1314])==3
+
+async def test_shop_with_me_duration_and_travel_buffer_hold_worker_through_1230(repo):
+    day=(datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=6)).isoformat()
+    durations={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    async def create(user,hour,service):
+        start=datetime.fromisoformat(f"{day}T{hour:02d}:00:00+03:00"); slot=f"{day}-h{hour:02d}00"
+        return await repo.create_booking({"user_id":user,"request_id":str(uuid.uuid4()),"service":service,"device_type":"phone","device_plan":"single",
+            "area":"Bole","slot_id":slot,"slot_label":"time","slot_starts_at":start,"phone":"+251911111005","price":1200 if service=="shop_with_me" else 500},
+            worker_count=1,durations=durations,buffer_minutes=30,legacy_times={})
+    assert isinstance(await create(1351,9,"shop_with_me"),tuple)
+    assert await create(1352,12,"check_device")=="slot_taken"
+    assert isinstance(await create(1353,13,"check_device"),tuple)
+
+async def test_worker_cannot_claim_overlapping_jobs_with_different_start_ids(repo):
+    day=(datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=7)).isoformat()
+    durations={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    ids=[]
+    for user,hour in ((1321,9),(1322,10)):
+        start=datetime.fromisoformat(f"{day}T{hour:02d}:00:00+03:00")
+        ids.append((await repo.create_booking({"user_id":user,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone",
+            "device_plan":"single","area":"Bole","slot_id":f"{day}-h{hour:02d}00","slot_label":"time","slot_starts_at":start,
+            "phone":"+251911111003","price":500},worker_count=3,durations=durations,buffer_minutes=30,legacy_times={})) [0])
+    assert await repo.claim(ids[0],1331,"Worker",worker_count=3,durations=durations,buffer_minutes=30)=="claimed"
+    assert await repo.claim(ids[1],1331,"Worker",worker_count=3,durations=durations,buffer_minutes=30)=="worker_conflict"
+    assert await repo.claim(ids[1],1332,"Another",worker_count=3,durations=durations,buffer_minutes=30)=="claimed"
+
+async def test_reschedule_rechecks_overlap_and_24_hour_notice_transactionally(repo):
+    day=(datetime.now(ZoneInfo("Africa/Addis_Ababa")).date()+timedelta(days=5)).isoformat()
+    durations={"check_device_single":60,"check_device_package":120,"shop_with_me":180}
+    async def add(user,hour):
+        start=datetime.fromisoformat(f"{day}T{hour:02d}:00:00+03:00"); slot=f"{day}-h{hour:02d}00"
+        return (await repo.create_booking({"user_id":user,"request_id":str(uuid.uuid4()),"service":"check_device","device_type":"phone","device_plan":"package",
+            "area":"Bole","slot_id":slot,"slot_label":"time","slot_starts_at":start,"phone":"+251911111004","price":900},
+            worker_count=3,durations=durations,buffer_minutes=30,legacy_times={})) [0]
+    moving=await add(1341,13)
+    await add(1342,10); await add(1343,10); await add(1344,10)
+    old=datetime.fromisoformat(f"{day}T13:00:00+03:00")
+    target=datetime.fromisoformat(f"{day}T10:00:00+03:00")
+    assert await repo.reschedule_booking(moving,1341,f"{day}-h1300",old,f"{day}-h1000","10:00",target,3,24,
+        worker_count=3,durations=durations,buffer_minutes=30,legacy_times={},minimum_notice_hours=24)=="slot_taken"
+    too_soon=datetime.now(ZoneInfo("Africa/Addis_Ababa"))+timedelta(hours=23)
+    assert await repo.reschedule_booking(moving,1341,f"{day}-h1300",old,"soon","soon",too_soon,3,24,
+        worker_count=3,durations=durations,buffer_minutes=30,legacy_times={},minimum_notice_hours=24)=="invalid_target"
+
 async def test_package_option_is_stored_and_visible_on_booking(repo):
     payload = {"user_id": 705, "request_id": str(uuid.uuid4()), "service": "check_device", "device_type": "tablet",
                "device_plan": "package", "area": "Bole", "slot_id": "package-slot", "slot_label": "test time",

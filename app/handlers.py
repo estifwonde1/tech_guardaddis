@@ -115,7 +115,7 @@ def format_slot(slot, lang: str) -> str:
 def format_slot_id(slot_id: str, lang: str, settings: Settings) -> str:
     try:
         day_text,template_id=slot_id[:10],slot_id[11:]
-        template=next(item for item in settings.time_slots if item.id==template_id)
+        template=next(item for item in [*settings.time_slots,*settings.legacy_time_slots] if item.id==template_id)
         return format_slot(Slot(id=slot_id,date=day_text,time=template.time),lang)
     except (ValueError,StopIteration):
         return ""
@@ -303,14 +303,30 @@ async def pick_area(call: CallbackQuery,state: FSMContext,repo: Repository,setti
     except (ValueError,IndexError): return await call.answer()
     await state.update_data(area=area); await show_booking_dates(call.message,state,repo,settings,lang); await call.answer()
 
-async def free_slots(repo: Repository, settings: Settings):
+def schedule_args(settings: Settings):
+    legacy={item.id:item.time.split("–",1)[0].split("-",1)[0].strip() for item in settings.legacy_time_slots}
+    return dict(worker_count=settings.worker_count,durations=settings.service_durations,
+                buffer_minutes=settings.travel_buffer_minutes,legacy_times=legacy)
+
+def plan_for_data(data: dict) -> str:
+    return data.get("device_plan","single") if data.get("service")=="check_device" else "single"
+
+async def free_slots(repo: Repository, settings: Settings, user_id: int | None=None, service: str="check_device", device_plan: str="single", exclude_id: int | None=None):
     slots=settings.upcoming_slots()
-    free=await repo.free_slots([s.id for s in slots],settings.capacity_per_slot)
+    if not hasattr(settings,"worker_count"):
+        free=await repo.free_slots([slot.id for slot in slots],settings.capacity_per_slot)
+        return [slot for slot in slots if slot.id in free]
+    now=datetime.now(ZoneInfo("Africa/Addis_Ababa"))+timedelta(hours=settings.reschedule_min_hours)
+    slots=[slot for slot in slots if settings.slot_starts_at(slot)>=now]
+    starts={slot.id:settings.slot_starts_at(slot) for slot in slots}
+    free=await repo.free_slots([s.id for s in slots],settings.capacity_per_slot,slot_starts=starts,service=service,
+        device_plan=device_plan,user_id=user_id,exclude_id=exclude_id,**schedule_args(settings))
     return [s for s in slots if s.id in free]
 
 async def show_booking_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,
                              page: int=0,edit: bool=False):
-    choices=await free_slots(repo,settings)
+    data=await state.get_data() if hasattr(state,"get_data") else {}
+    choices=await free_slots(repo,settings,getattr(getattr(state,"key",None),"user_id",None),data.get("service","check_device"),plan_for_data(data),data.get("reschedule_booking_id"))
     dates,page,has_more=date_page_slice(choices,page)
     if not dates:
         await state.clear()
@@ -327,7 +343,8 @@ async def show_booking_dates(message: Message,state: FSMContext,repo: Repository
     await method(tr(lang,"choose_date"),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def show_times(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,date_value: str,edit: bool=False):
-    choices=await free_slots(repo,settings)
+    data=await state.get_data()
+    choices=await free_slots(repo,settings,getattr(getattr(state,"key",None),"user_id",None),data.get("service","check_device"),plan_for_data(data),data.get("reschedule_booking_id"))
     choices=[s for s in choices if s.date==date_value]
     if not choices:
         await state.update_data(selected_date=date_value)
@@ -336,7 +353,9 @@ async def show_times(message: Message,state: FSMContext,repo: Repository,setting
         return
     await state.update_data(selected_date=date_value)
     await state.set_state(BookingFlow.slot)
-    rows=[[InlineKeyboardButton(text=format_local_time(s.time,lang),callback_data=f"slot:{s.id}")] for s in choices]
+    rows=[]
+    for index in range(0,len(choices),3):
+        rows.append([InlineKeyboardButton(text=format_local_time(s.time,lang),callback_data=f"slot:{s.id}") for s in choices[index:index+3]])
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="flow:back"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"choose_time",date=format_date(date_value,lang)),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -370,7 +389,11 @@ async def typed_area(message: Message,state: FSMContext,repo: Repository,setting
 @router.callback_query(F.data.startswith("slot:"),BookingFlow.slot)
 async def pick_slot(call: CallbackQuery,state: FSMContext,repo: Repository,settings: Settings):
     slot_id=call.data[5:]; slot=next((s for s in settings.upcoming_slots() if s.id==slot_id),None)
-    if not slot or slot_id not in await repo.free_slots([slot_id],settings.capacity_per_slot):
+    data=await state.get_data()
+    start=settings.slot_starts_at(slot) if slot else None
+    free=await repo.free_slots([slot_id] if slot else [],settings.capacity_per_slot,slot_starts={slot_id:start} if slot else {},
+        service=data.get("service","check_device"),device_plan=plan_for_data(data),user_id=call.from_user.id,**schedule_args(settings))
+    if not slot or slot_id not in free:
         await call.answer(tr(await lang_for(call.from_user.id,repo),"slot_taken"),show_alert=True); return
     lang=await lang_for(call.from_user.id,repo)
     await state.update_data(slot_id=slot.id,slot_label=format_slot(slot,lang),slot_starts_at=settings.slot_starts_at(slot))
@@ -417,13 +440,14 @@ async def confirm_booking(call: CallbackQuery,state: FSMContext,repo: Repository
     price=settings.prices[f"check_device_{plan}"] if data["service"]=="check_device" else settings.prices["shop_with_me"]
     deposit_key=plan if data["service"]=="check_device" else "shop_with_me"
     data.update(user_id=call.from_user.id,price=price,deposit_amount=settings.deposit_amounts[deposit_key])
-    result=await repo.create_booking(data,settings.capacity_per_slot,active_limit=2,deposit_amount=data["deposit_amount"],deposit_hold_minutes=settings.deposit_hold_minutes)
+    result=await repo.create_booking(data,settings.capacity_per_slot,active_limit=2,deposit_amount=data["deposit_amount"],deposit_hold_minutes=settings.deposit_hold_minutes,
+        **schedule_args(settings),minimum_notice_hours=settings.reschedule_min_hours)
     lang=await lang_for(call.from_user.id,repo); await state.clear()
     if result == "active_limit":
         await call.message.answer(tr(lang,"active_booking_limit"),reply_markup=menu_kb(lang)); await call.answer(); return
     if result == "same_client_slot":
         await call.message.answer(tr(lang,"same_slot_booking"),reply_markup=menu_kb(lang)); await call.answer(); return
-    if result is None:
+    if result is None or result == "slot_taken":
         await call.message.answer(tr(lang,"slot_taken"),reply_markup=menu_kb(lang)); await call.answer(); return
     booking_id,created=result
     if not created:
@@ -629,7 +653,7 @@ async def back_from_text(message: Message,state: FSMContext,repo: Repository,set
 
 async def reschedule_open_slots(repo: Repository,settings: Settings,state: FSMContext):
     data=await state.get_data()
-    return [slot for slot in await free_slots(repo,settings) if slot.id!=data["old_slot_id"]]
+    return [slot for slot in await free_slots(repo,settings,getattr(getattr(state,"key",None),"user_id",None),data.get("service","check_device"),data.get("device_plan","single"),data.get("reschedule_booking_id")) if slot.id!=data["old_slot_id"]]
 
 async def show_reschedule_dates(message: Message,state: FSMContext,repo: Repository,settings: Settings,lang: str,
                                 page: int=0,edit: bool=False):
@@ -652,7 +676,9 @@ async def show_reschedule_times(message: Message,state: FSMContext,repo: Reposit
     if not slots:
         await show_reschedule_dates(message,state,repo,settings,lang,int((await state.get_data()).get("reschedule_date_page",0)),edit); return
     await state.update_data(reschedule_date=date_value); await state.set_state(RescheduleFlow.slot)
-    rows=[[InlineKeyboardButton(text=format_local_time(slot.time,lang),callback_data=f"rsslot:{slot.id}")] for slot in slots]
+    rows=[]
+    for index in range(0,len(slots),3):
+        rows.append([InlineKeyboardButton(text=format_local_time(slot.time,lang),callback_data=f"rsslot:{slot.id}") for slot in slots[index:index+3]])
     rows.append([InlineKeyboardButton(text=tr(lang,"back"),callback_data="rsback:date"),InlineKeyboardButton(text=tr(lang,"cancel"),callback_data="flow:cancel")])
     method=message.edit_text if edit else message.answer
     await method(tr(lang,"reschedule_choose_time",date=format_date(date_value,lang)),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -667,7 +693,7 @@ async def begin_reschedule(call: CallbackQuery,state: FSMContext,repo: Repositor
     old_start=row["slot_starts_at"] or slot_start_from_id(row["slot_id"],settings)
     if not old_start or not await repo.can_reschedule(bid,call.from_user.id,old_start,settings.reschedule_min_hours):
         return await call.answer(tr(lang,"reschedule_not_allowed"),show_alert=True)
-    await state.clear(); await state.update_data(reschedule_booking_id=bid,old_slot_id=row["slot_id"],old_start=old_start.isoformat())
+    await state.clear(); await state.update_data(reschedule_booking_id=bid,old_slot_id=row["slot_id"],old_start=old_start.isoformat(),service=row["service"],device_plan=row["device_plan"])
     await show_reschedule_dates(call.message,state,repo,settings,lang); await call.answer()
 
 @router.callback_query(F.data.startswith("rsdatepage:"),RescheduleFlow.date)
@@ -706,7 +732,9 @@ async def reschedule_slot(call: CallbackQuery,state: FSMContext,repo: Repository
     data=await state.get_data(); lang=await lang_for(call.from_user.id,repo)
     old_start=datetime.fromisoformat(data["old_start"])
     result=await repo.reschedule_booking(data["reschedule_booking_id"],call.from_user.id,data["old_slot_id"],old_start,
-        slot.id,format_slot(slot,lang),settings.slot_starts_at(slot),settings.capacity_per_slot,settings.reschedule_min_hours)
+        slot.id,format_slot(slot,lang),settings.slot_starts_at(slot),settings.capacity_per_slot,settings.reschedule_min_hours,
+        worker_count=settings.worker_count,durations=settings.service_durations,buffer_minutes=settings.travel_buffer_minutes,
+        legacy_times=schedule_args(settings)["legacy_times"],minimum_notice_hours=settings.reschedule_min_hours)
     if result!="moved":
         text=tr(lang,"reschedule_too_late",hours=settings.reschedule_min_hours) if result=="too_late" else tr(lang,"reschedule_"+result)
         return await call.answer(text,show_alert=True)
@@ -721,10 +749,12 @@ async def reschedule_slot(call: CallbackQuery,state: FSMContext,repo: Repository
 
 @router.callback_query(F.data.startswith("claim:"))
 async def claim_booking(call: CallbackQuery,repo: Repository,team_id: int | None,worker_ids: set[int],
-                        worker_phones: dict[int,str] | None = None):
+                        worker_phones: dict[int,str] | None = None,settings: Settings | None = None):
     if not is_team_worker(call.message.chat.id,team_id,call.from_user.id,worker_ids): return await call.answer()
     booking_id=int(call.data.split(":")[1]); name=clean_single_line(call.from_user.full_name)
-    claim_result=await repo.claim(booking_id,call.from_user.id,name)
+    claim_kwargs=schedule_args(settings) if settings is not None else {}
+    if settings is not None: claim_kwargs.update(worker_count=settings.worker_count,durations=settings.service_durations)
+    claim_result=await repo.claim(booking_id,call.from_user.id,name,**claim_kwargs)
     if claim_result!="claimed":
         lang=await lang_for(call.from_user.id,repo)
         message_key="worker_slot_conflict" if claim_result=="worker_conflict" else "already_claimed"
